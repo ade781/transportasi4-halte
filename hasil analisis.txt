@@ -1,0 +1,1693 @@
+================================================================================
+                         HASIL ANALISIS PENELITIAN
+          SEGMENTASI PENUMPANG TRANSJAKARTA MENGGUNAKAN
+       GAUSSIAN MIXTURE MODEL (GMM) DAN ASSOCIATION RULE MINING (ARM)
+================================================================================
+
+Tanggal Analisis  : 2025
+Sumber Data       : TransJakarta — April 2023
+Jumlah Data       : 168.132 transaksi
+Alat Analisis     : R (mclust, arules), React/Vite (visualisasi web)
+
+================================================================================
+                              DAFTAR ISI
+================================================================================
+BAB 1.  Pendahuluan
+BAB 2.  Deskripsi Data (Data Overview)
+BAB 3.  Exploratory Data Analysis (EDA)
+  3.1   Statistik Deskriptif Variabel Numerik
+  3.2   Distribusi Jam Perjalanan (Hourly Distribution)
+  3.3   Distribusi Hari dalam Seminggu
+  3.4   Koridor Terpopuler
+  3.5   Halte Terpopuler
+  3.6   Pasangan Asal-Tujuan (Origin-Destination) Teratas
+  3.7   Analisis Durasi Perjalanan
+  3.8   Analisis Penumpang Commuter vs Non-Commuter
+  3.9   Analisis Weekend vs Weekday
+BAB 4.  Feature Engineering
+  4.1   Daftar Fitur
+  4.2   Statistik Fitur
+  4.3   Analisis Distribusi Fitur (Skewness & Kurtosis)
+BAB 5.  Uji Normalitas (Kolmogorov-Smirnov)
+BAB 6.  Seleksi Model dengan BIC
+  6.1   BIC Seluruh Model
+  6.2   BIC Terbaik per K
+  6.3   Analisis Elbow Method
+BAB 7.  Fitting Gaussian Mixture Model (GMM)
+  7.1   Parameter Model
+  7.2   Probabilitas Keanggotaan Cluster
+BAB 8.  Profil Cluster & Labeling
+  8.1   Tabel Profil
+  8.2   Interpretasi Detail per Cluster
+  8.3   Koridor Teratas per Cluster
+BAB 9.  Evaluasi Model
+BAB 10. Association Rule Mining (ARM)
+  10.1  Metodologi
+  10.2  Ringkasan per Cluster
+  10.3  Seluruh 56 Aturan Asosiasi
+  10.4  Interpretasi Aturan Asosiasi
+BAB 11. Kesimpulan
+BAB 12. Rekomendasi
+
+
+================================================================================
+BAB 1. PENDAHULUAN
+================================================================================
+
+Penelitian ini bertujuan untuk:
+1. Melakukan segmentasi (pengelompokan) penumpang TransJakarta berdasarkan
+   pola perilaku perjalanan menggunakan metode Gaussian Mixture Model (GMM).
+2. Menemukan pola asosiasi rute perjalanan antar koridor menggunakan
+   Association Rule Mining (ARM) dengan algoritma FP-Growth.
+
+Latar Belakang:
+TransJakarta merupakan sistem Bus Rapid Transit (BRT) terbesar di Jakarta
+dengan ratusan koridor dan ribuan halte. Memahami pola perjalanan penumpang
+sangat penting untuk optimalisasi layanan, penjadwalan armada, dan perencanaan
+rute. Dengan mengelompokkan penumpang berdasarkan perilaku perjalanan mereka,
+pengelola dapat memberikan layanan yang lebih tepat sasaran.
+
+Mengapa GMM (bukan K-Means)?
+- K-Means mengasumsikan setiap cluster berbentuk bulat (spherical) dengan
+  ukuran yang sama. Asumsi ini terlalu ketat untuk data nyata.
+- GMM menggunakan distribusi campuran Gaussian yang memungkinkan cluster
+  dengan bentuk, ukuran, dan orientasi yang berbeda-beda.
+- GMM memberikan probabilitas keanggotaan (soft clustering), artinya setiap
+  penumpang memiliki probabilitas untuk termasuk di masing-masing cluster,
+  bukan hanya satu cluster secara paksa (hard clustering).
+- Data TransJakarta terbukti TIDAK berdistribusi normal (lihat BAB 5),
+  namun GMM tetap sesuai karena menggunakan campuran beberapa distribusi
+  Gaussian yang dapat merepresentasikan distribusi kompleks.
+
+Alur Penelitian:
+  Data Mentah → Pembersihan Data → Feature Engineering → Uji Normalitas
+  → Seleksi K (BIC) → Fitting GMM → Profiling & Labeling → Evaluasi
+  → Association Rule Mining → Rekomendasi
+
+
+================================================================================
+BAB 2. DESKRIPSI DATA (DATA OVERVIEW)
+================================================================================
+
+Dataset yang digunakan merupakan data transaksi penumpang TransJakarta pada
+bulan April 2023. Total terdapat 168.132 baris data (transaksi) dan 20
+variabel/kolom.
+
+Tabel 2.1 — Deskripsi Lengkap 20 Variabel
++-----+------------------------+----------+-----------+--------+----------------------------------------+
+| No  | Nama Variabel          | Tipe     | N Unique  | N Miss | Deskripsi & Contoh Nilai               |
++-----+------------------------+----------+-----------+--------+----------------------------------------+
+|  1  | transID                | karakter | 168.132   |    0   | ID unik setiap transaksi               |
+|     |                        |          |           |        | Contoh: YUUK498Z3K60SR, SANA392O9K62HG |
+|  2  | payCardID              | numerik  |   8.592   |    0   | ID kartu pembayaran penumpang          |
+|     |                        |          |           |        | Contoh: 60404484630, 60404860805       |
+|  3  | corridorID             | karakter |     222   | 5.988  | Kode koridor TransJakarta              |
+|     |                        |          |           |        | Contoh: JAK.99, 11, M7B               |
+|  4  | corridorName           | karakter |     216   |    0   | Nama koridor (asal - tujuan)           |
+|     |                        |          |           |        | Contoh: Pulo Gebang - Matraman        |
+|  5  | tapInStopsName         | karakter |   5.155   |    0   | Nama halte saat tap-in (naik)          |
+|     |                        |          |           |        | Contoh: Stasiun Klender, Gunawarman 2 |
+|  6  | tapInStopsLat          | numerik  |   5.100   |    0   | Koordinat latitude halte tap-in        |
+|     |                        |          |           |        | Contoh: -6.219815                      |
+|  7  | tapInStopsLon          | numerik  |   4.642   |    0   | Koordinat longitude halte tap-in       |
+|     |                        |          |           |        | Contoh: 106.92338                      |
+|  8  | tapOutStopsName        | karakter |   4.466   |    0   | Nama halte saat tap-out (turun)        |
+|     |                        |          |           |        | Contoh: IGI, Matraman 1               |
+|  9  | tapOutStopsLat         | numerik  |   4.425   |    0   | Koordinat latitude halte tap-out       |
+| 10  | tapOutStopsLon         | numerik  |   4.088   |    0   | Koordinat longitude halte tap-out      |
+| 11  | date                   | Tanggal  |      31   |    0   | Tanggal perjalanan (April 2023)        |
+|     |                        |          |           |        | Contoh: 2023-04-23, 2023-04-08        |
+| 12  | day_of_week            | numerik  |       7   |    0   | Hari dalam seminggu (1=Senin..7=Minggu)|
+| 13  | tapIn_hour             | numerik  |   1.019   |    0   | Jam tap-in (desimal)                   |
+|     |                        |          |           |        | Contoh: 16.7 = jam 16:42              |
+| 14  | tapOut_hour            | numerik  |   1.031   |    0   | Jam tap-out (desimal)                  |
+| 15  | duration_minutes       | numerik  |     366   |    0   | Durasi perjalanan dalam menit          |
+|     |                        |          |           |        | Rentang: 15 - 180 menit               |
+| 16  | is_weekend             | numerik  |       2   |    0   | Penanda akhir pekan (0=weekday, 1=yes) |
+| 17  | n_trips                | numerik  |       6   |    0   | Jumlah trip penumpang per hari         |
+|     |                        |          |           |        | Rentang: 1 - 6 trip                    |
+| 18  | n_days_month           | numerik  |      29   |    0   | Jumlah hari aktif dalam sebulan        |
+|     |                        |          |           |        | Rentang: 1 - 29 hari                   |
+| 19  | is_commuter            | numerik  |       2   |    0   | Penanda commuter (0=tidak, 1=ya)       |
+| 20  | trip_num               | numerik  |       6   |    0   | Urutan trip dalam satu hari            |
++-----+------------------------+----------+-----------+--------+----------------------------------------+
+
+Temuan Awal:
+- 168.132 transaksi dari 8.592 penumpang unik (rata-rata ~19.6 transaksi/orang)
+- 222 koridor unik dengan 216 nama koridor berbeda
+- 5.155 halte tap-in unik dan 4.466 halte tap-out unik
+- Ada 5.988 nilai missing pada corridorID (3,56% dari total data)
+- Rentang waktu: 31 hari penuh (1-30 April 2023)
+- Durasi perjalanan: 15 menit (minimum) hingga 180 menit (3 jam, maksimum)
+- Jumlah trip per hari: 1 sampai 6 trip
+- Hari aktif per bulan: 1 hari (penumpang sangat jarang) hingga 29 hari
+
+
+================================================================================
+BAB 3. EXPLORATORY DATA ANALYSIS (EDA)
+================================================================================
+
+EDA dilakukan untuk memahami karakteristik data sebelum melakukan pemodelan.
+Tahap ini sangat penting untuk mengetahui pola, anomali, dan distribusi data.
+
+────────────────────────────────────────────────────────────────────────────────
+3.1 STATISTIK DESKRIPTIF VARIABEL NUMERIK
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 3.1 — Statistik Deskriptif Seluruh Variabel Numerik
++----------------------+-----------+----------+----------+----------+----------+-----------+----------+
+| Variabel             | Min       | Q1 (25%) | Median   | Mean     | Q3 (75%) | Max       | Std Dev  |
++----------------------+-----------+----------+----------+----------+----------+-----------+----------+
+| tapInStopsLat        | -6.3950   | -6.2459  | -6.2135  | -6.2137  | -6.1738  | -6.0894   | 0.0583   |
+| tapInStopsLon        | 106.6147  | 106.8016 | 106.8363 | 106.8412 | 106.8820 | 107.0240  | 0.0607   |
+| tapOutStopsLat       | -6.3950   | -6.2459  | -6.2130  | -6.2136  | -6.1725  | -6.0894   | 0.0593   |
+| tapOutStopsLon       | 106.6147  | 106.8009 | 106.8351 | 106.8408 | 106.8822 | 107.0238  | 0.0615   |
+| day_of_week          | 1         | 2        | 3        | 3.4559   | 5        | 7         | 1.8441   |
+| tapIn_hour           | 5.000     | 6.950    | 10.883   | 12.547   | 17.717   | 21.983    | 5.5181   |
+| tapOut_hour          | 5.333     | 8.083    | 12.083   | 13.730   | 19.133   | 22.500    | 5.7302   |
+| duration_minutes     | 15.0      | 50.0     | 70.0     | 70.979   | 95.0     | 180.0     | 28.105   |
+| is_weekend           | 0         | 0        | 0        | 0.1459   | 0        | 1         | 0.3530   |
+| n_trips              | 1         | 2        | 2        | 2.070    | 2        | 6         | 0.9676   |
+| n_days_month         | 1         | 19       | 21       | 19.735   | 24       | 29        | 6.2971   |
+| is_commuter          | 0         | 1        | 1        | 0.8564   | 1        | 1         | 0.3507   |
+| trip_num             | 1         | 1        | 1        | 1.535    | 2        | 6         | 0.7654   |
++----------------------+-----------+----------+----------+----------+----------+-----------+----------+
+
+Penjelasan & Temuan Penting dari Statistik Deskriptif:
+
+a) JAM TAP-IN (tapIn_hour):
+   - Rata-rata: 12.547 (sekitar jam 12:33 siang)
+   - Median: 10.883 (sekitar jam 10:53 pagi) — median lebih rendah dari mean
+     menunjukkan distribusi right-skewed (lebih banyak perjalanan pagi)
+   - Q1 = 6.95 (jam 06:57): 25% penumpang sudah tap-in sebelum jam 7 pagi
+   - Q3 = 17.717 (jam 17:43): 75% penumpang sudah tap-in sebelum jam 17:43
+   - Rentang: jam 05:00 pagi hingga 21:59 malam
+   - Interpretasi: Distribusi bimodal — puncak pagi (berangkat kerja) dan
+     puncak sore (pulang kerja)
+
+b) DURASI PERJALANAN (duration_minutes):
+   - Rata-rata: 70.98 menit (~1 jam 11 menit)
+   - Median: 70 menit — hampir sama dengan mean, distribusi cukup simetris
+   - Q1 = 50 menit, Q3 = 95 menit
+   - Standar deviasi: 28.1 menit — variasi cukup besar
+   - Min = 15 menit (perjalanan pendek), Max = 180 menit (3 jam)
+   - Interpretasi: Sebagian besar perjalanan berkisar 50-95 menit.
+
+c) JUMLAH TRIP PER HARI (n_trips):
+   - Rata-rata: 2.07 trip/hari
+   - Median: 2 trip — sebagian besar penumpang melakukan 2 trip (pergi-pulang)
+   - Max = 6 trip — ada penumpang yang melakukan 6 kali perjalanan dalam 1 hari
+   - Interpretasi: Pola pergi-pulang sangat dominan.
+
+d) HARI AKTIF PER BULAN (n_days_month):
+   - Rata-rata: 19.74 hari/bulan
+   - Median: 21 hari — sebagian besar penumpang cukup aktif
+   - Q1 = 19 hari — bahkan 25% terendah pun aktif 19 hari
+   - Min = 1 hari — ada penumpang yang hanya naik 1 kali dalam sebulan
+   - Max = 29 hari — ada penumpang yang naik hampir setiap hari
+   - Interpretasi: Mayoritas penumpang adalah pengguna reguler (commuter).
+
+e) PENANDA COMMUTER (is_commuter):
+   - Mean = 0.8564 → 85.64% transaksi dilakukan oleh commuter
+   - Hanya 14.36% transaksi dari non-commuter
+   - Interpretasi: TransJakarta dominan digunakan untuk keperluan pergi-pulang
+     kerja/sekolah.
+
+f) PENANDA WEEKEND (is_weekend):
+   - Mean = 0.1459 → Hanya 14.59% transaksi terjadi di akhir pekan
+   - 85.41% transaksi terjadi di hari kerja (Senin-Jumat)
+   - Interpretasi: Penggunaan TransJakarta didominasi hari kerja.
+
+g) KOORDINAT GEOGRAFIS:
+   - Latitude tap-in: -6.3950 s/d -6.0894 (rentang ~34 km utara-selatan)
+   - Longitude: 106.6147 s/d 107.0240 (rentang ~46 km barat-timur)
+   - Mean lat tap-in (-6.2137) ≈ Mean lat tap-out (-6.2136) — mencerminkan
+     keseimbangan asal-tujuan di wilayah Jakarta.
+
+────────────────────────────────────────────────────────────────────────────────
+3.2 DISTRIBUSI JAM PERJALANAN (HOURLY DISTRIBUTION)
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 3.2 — Jumlah Transaksi per Jam (Keseluruhan)
++------+---------+---------+-------------------------------------------+
+| Jam  | Jumlah  | %       | Visualisasi Bar                           |
++------+---------+---------+-------------------------------------------+
+|  05  |   7.920 |  4,71%  | ████████                                  |
+|  06  |  21.893 | 13,02%  | ██████████████████████                    |
+|  07  |  19.842 | 11,80%  | ████████████████████                      |
+|  08  |  13.410 |  7,98%  | █████████████                             |
+|  09  |  13.125 |  7,81%  | █████████████                             |
+|  10  |   7.266 |  4,32%  | ███████                                   |
+|  11  |   1.558 |  0,93%  | ██                                        |
+|  12  |   1.622 |  0,96%  | ██                                        |
+|  13  |   1.683 |  1,00%  | ██                                        |
+|  14  |   1.216 |  0,72%  | █                                         |
+|  15  |   1.404 |  0,84%  | █                                         |
+|  16  |   9.277 |  5,52%  | █████████                                 |
+|  17  |  20.334 | 12,09%  | ████████████████████                      |
+|  18  |  18.492 | 11,00%  | ██████████████████                        |
+|  19  |  11.039 |  6,57%  | ███████████                               |
+|  20  |  11.427 |  6,80%  | ███████████                               |
+|  21  |   6.376 |  3,79%  | ██████                                    |
+|  22  |     248 |  0,15%  | ▏                                         |
++------+---------+---------+-------------------------------------------+
+Total: 168.132 transaksi
+
+Penjelasan Distribusi Jam:
+- POLA BIMODAL yang sangat jelas: ada dua puncak penggunaan.
+- PUNCAK PAGI (jam 05-10): Total 83.456 transaksi (49,64%)
+  * Jam tersibuk pagi: 06.00 (21.893 = 13,02%)
+  * Kedua tersibuk: 07.00 (19.842 = 11,80%)
+- LEMBAH SIANG (jam 11-15): Total 7.483 transaksi (4,45%)
+  * Jam paling sepi: 14.00 (hanya 1.216 = 0,72%)
+  * Penurunan drastis dari jam 10 ke jam 11 (7.266 → 1.558)
+- PUNCAK SORE (jam 16-22): Total 77.193 transaksi (45,91%)
+  * Jam tersibuk sore: 17.00 (20.334 = 12,09%)
+  * Kedua tersibuk: 18.00 (18.492 = 11,00%)
+- Rasio puncak/lembah: Jam 06 (21.893) vs Jam 22 (248) = 88:1
+
+Interpretasi:
+Distribusi bimodal ini khas untuk sistem transportasi publik perkotaan yang
+didominasi oleh commuter. Puncak pagi mencerminkan perjalanan berangkat kerja
+dan puncak sore mencerminkan perjalanan pulang kerja. Lembah di jam 11-15
+menunjukkan sangat sedikit perjalanan non-commuter di siang hari.
+
+Tabel 3.2b — Distribusi Jam per Cluster
++------+----------+----------+----------+----------+----------+
+| Jam  | C1-Pagi  | C2-Sore  | C3-Pagi  | C4-Kasual| C5-Intsf |
+|      | Dini     |          |          |          |          |
++------+----------+----------+----------+----------+----------+
+|  05  |   6.036  |        — |      233 |      704 |      947 |
+|  06  |  12.314  |        — |    5.805 |    1.426 |    2.348 |
+|  07  |   5.924  |        — |   10.409 |    1.484 |    2.025 |
+|  08  |      34  |        — |   10.604 |    1.395 |    1.377 |
+|  09  |        — |        7 |   10.326 |    1.414 |    1.385 |
+|  10  |        — |       41 |    5.060 |    1.391 |      815 |
+|  11  |        — |       77 |       19 |    1.382 |      157 |
+|  12  |        — |        — |        4 |    1.455 |      163 |
+|  13  |        — |        — |        — |    1.491 |      185 |
+|  14  |        — |        — |        — |    1.086 |       89 |
+|  15  |        — |        — |        — |    1.238 |       89 |
+|  16  |        — |    6.721 |        — |    1.783 |      773 |
+|  17  |        — |   16.904 |        — |    1.738 |    1.692 |
+|  18  |        — |   15.206 |        — |    1.763 |    1.523 |
+|  19  |        — |    8.433 |        — |    1.676 |      930 |
+|  20  |        — |    8.663 |        — |    1.702 |    1.062 |
+|  21  |        — |    4.796 |        — |      884 |      696 |
+|  22  |        — |      115 |        — |      107 |       26 |
++------+----------+----------+----------+----------+----------+
+(— artinya jumlah sangat kecil / tidak signifikan)
+
+Penjelasan per Cluster:
+• Commuter Pagi Dini (C1): Terkonsentrasi jam 05-07 (puncak jam 06)
+• Commuter Sore (C2): Terkonsentrasi jam 16-21 (puncak jam 17)
+• Commuter Pagi (C3): Terkonsentrasi jam 06-10 (puncak jam 08)
+• Penumpang Kasual (C4): Tersebar MERATA sepanjang hari (1.086-1.783)
+• Penumpang Intensif (C5): Bimodal seperti overall, tapi lebih merata
+
+────────────────────────────────────────────────────────────────────────────────
+3.3 DISTRIBUSI HARI DALAM SEMINGGU
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 3.3 — Jumlah Transaksi per Hari
++----------+---------+---------+
+| Hari     | Jumlah  | %       |
++----------+---------+---------+
+| Senin    | 30.067  | 17,88%  |
+| Selasa   | 29.908  | 17,79%  |
+| Rabu     | 29.995  | 17,84%  |
+| Kamis    | 30.076  | 17,89%  |
+| Jumat    | 23.562  | 14,01%  |
+| Sabtu    |  8.596  |  5,11%  |
+| Minggu   | 15.928  |  9,47%  |
++----------+---------+---------+
+Total: 168.132 transaksi
+
+Penjelasan:
+- HARI KERJA (Senin-Kamis): Sangat konsisten, sekitar 29.900-30.100 per hari
+  (~17,8-17,9% masing-masing). Ini menunjukkan pola commuter yang stabil.
+- JUMAT: Sedikit lebih rendah (23.562 = 14,01%). Kemungkinan karena beberapa
+  pekerja tidak bekerja di hari Jumat atau pulang lebih awal.
+- SABTU: Penurunan drastis menjadi 8.596 (5,11%) — hanya ~29% dari hari kerja.
+  Ini mengkonfirmasi bahwa TransJakarta sangat bergantung pada penumpang commuter.
+- MINGGU: Menariknya lebih tinggi dari Sabtu yaitu 15.928 (9,47%).
+  Kemungkinan ada penumpang yang melakukan perjalanan rekreasi/wisata di
+  hari Minggu, atau pekerja yang mempersiapkan aktivitas Senin.
+
+Weekday vs Weekend:
+- Weekday (Sen-Jum): 143.608 transaksi (85,41%)
+- Weekend (Sab-Min):  24.524 transaksi (14,59%)
+- Rasio weekday:weekend = 5,86:1
+
+────────────────────────────────────────────────────────────────────────────────
+3.4 KORIDOR TERPOPULER
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 3.4 — Top 20 Koridor dengan Jumlah Transaksi Terbanyak
++------+----------------------------------------------+--------+-------+
+| Rank | Nama Koridor                                 | Jumlah | %     |
++------+----------------------------------------------+--------+-------+
+|   1  | Matraman Baru - Ancol                        |  1.883 | 1,12% |
+|   2  | Blok M - Kota                                |  1.498 | 0,89% |
+|   3  | Pulo Gadung - Monas                          |  1.378 | 0,82% |
+|   4  | Kalideres - Bundaran HI via Veteran          |  1.249 | 0,74% |
+|   5  | Rusun Penjaringan - Penjaringan              |  1.218 | 0,72% |
+|   6  | Ciledug - Tendean                            |  1.148 | 0,68% |
+|   7  | Pinang Ranti - Pluit                         |  1.145 | 0,68% |
+|   8  | Kalimalang - Duren Sawit                     |  1.113 | 0,66% |
+|   9  | Kampung Rambutan - Bidara Cina               |  1.079 | 0,64% |
+|  10  | Pulo Gebang - Matraman                       |  1.069 | 0,64% |
+|  11  | Tanah Abang - Blok M                         |  1.064 | 0,63% |
+|  12  | Harapan Indah - ASMI                         |  1.047 | 0,62% |
+|  13  | Rusun Cipinang Muara - Jatinegara            |  1.042 | 0,62% |
+|  14  | Tanah Abang - Meruya                         |  1.034 | 0,61% |
+|  15  | Pulo Gadung 2 - Kuningan                     |  1.033 | 0,61% |
+|  16  | Bintaro - Fatmawati                          |  1.028 | 0,61% |
+|  17  | Tanah Abang - Kebayoran Lama                 |  1.020 | 0,61% |
+|  18  | Stasiun Tebet - BNN                          |  1.016 | 0,60% |
+|  19  | Taman Kota - Budi Luhur                      |    990 | 0,59% |
+|  20  | Andara - Stasiun Universitas Pancasila       |    985 | 0,59% |
++------+----------------------------------------------+--------+-------+
+
+Penjelasan:
+- Matraman Baru - Ancol adalah koridor TERPOPULER dengan 1.883 transaksi,
+  melayani rute dari Matraman (Jakarta Timur) ke Ancol (Jakarta Utara).
+- Blok M - Kota (1.498) menghubungkan Blok M (Jakarta Selatan) ke Kota Tua
+  (Jakarta Barat/Utara) — salah satu rute BRT tertua dan paling ikonik.
+- Distribusi sangat merata: koridor no.1 hanya menampung 1,12% dari total
+  transaksi. Ini menunjukkan penumpang TransJakarta tersebar di banyak koridor.
+- Top 20 koridor hanya mencakup ~14% dari total transaksi, menunjukkan
+  jaringan TransJakarta yang sangat terdistribusi.
+
+Tabel 3.4b — Karakteristik Top 5 Koridor
++-------------------------------+---------+----------+----------+----------+----------+
+| Koridor                       | Trips   | Avg Dur  | % Commut | % Wkend  | N Halte  |
++-------------------------------+---------+----------+----------+----------+----------+
+| Matraman Baru - Ancol         |  1.883  | 70,8 mnt | 86,4%    | 14,7%    |    17    |
+| Blok M - Kota                 |  1.498  | 70,7 mnt | 86,2%    | 13,6%    |    27    |
+| Pulo Gadung - Monas           |  1.378  | 72,8 mnt | 84,4%    | 13,6%    |    24    |
+| Kalideres - Bundaran HI       |  1.249  | 72,4 mnt | 82,1%    | 15,3%    |    18    |
+| Rusun Penjaringan - Penjaringan| 1.218  | 71,0 mnt | 90,2%    | 11,9%    |     2    |
++-------------------------------+---------+----------+----------+----------+----------+
+
+Temuan Menarik:
+- Rusun Penjaringan memiliki % commuter TERTINGGI (90,2%) dan hanya 2 halte —
+  ini adalah rute feeder yang sangat spesifik untuk penghuni rusun.
+- Blok M - Kota memiliki halte terbanyak (27) — koridor backbone BRT.
+- Rata-rata durasi perjalanan koridor-koridor top sangat konsisten (~70-73 menit).
+
+────────────────────────────────────────────────────────────────────────────────
+3.5 HALTE TERPOPULER
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 3.5a — Top 10 Halte Tap-In (Naik) Terbanyak
++------+-----------------------------+--------+
+| Rank | Nama Halte                  | Jumlah |
++------+-----------------------------+--------+
+|   1  | Penjaringan                 |  1.214 |
+|   2  | BKN                         |    716 |
+|   3  | BNN LRT                     |    680 |
+|   4  | Rusun Penjaringan           |    600 |
+|   5  | Garuda Taman Mini           |    582 |
+|   6  | BNN Arah Barat              |    513 |
+|   7  | Cibubur Junction            |    499 |
+|   8  | Duren Tiga                  |    473 |
+|   9  | Rusun Kapuk Muara           |    460 |
+|  10  | Penggilingan                |    453 |
++------+-----------------------------+--------+
+
+Tabel 3.5b — Top 10 Halte Tap-Out (Turun) Terbanyak
++------+-----------------------------+--------+
+| Rank | Nama Halte                  | Jumlah |
++------+-----------------------------+--------+
+|   1  | Penjaringan                 |  1.477 |
+|   2  | BKN                         |  1.269 |
+|   3  | Jelambar                    |    663 |
+|   4  | Term. Senen                 |    627 |
+|   5  | Puri Beta 2                 |    600 |
+|   6  | Cibubur Junction            |    594 |
+|   7  | St. MRT Fatmawati           |    593 |
+|   8  | Kejaksaan Agung             |    586 |
+|   9  | BNN LRT                     |    585 |
+|  10  | Rusun Penjaringan           |    568 |
++------+-----------------------------+--------+
+
+Penjelasan:
+- Halte PENJARINGAN mendominasi baik sebagai origin (1.214 tap-in) maupun
+  destination (1.477 tap-out). Area Penjaringan merupakan kawasan padat
+  penduduk di Jakarta Utara.
+- BKN (Badan Kepegawaian Negara): Tap-out sangat tinggi (1.269) dibanding
+  tap-in (716), menunjukkan BKN adalah DESTINASI utama — banyak orang
+  datang ke area perkantoran ini.
+- Rusun Penjaringan & Rusun Kapuk Muara: Keduanya masuk top 10 tap-in,
+  mengkonfirmasi penghuni rusun sebagai pengguna tetap TransJakarta.
+- St. MRT Fatmawati (593 tap-out): Menunjukkan integrasi moda transportasi
+  — penumpang TransJakarta transit ke MRT di Fatmawati.
+- Cibubur Junction: Masuk di kedua daftar (499 tap-in, 594 tap-out),
+  menunjukkan fungsi sebagai hub transit penting.
+
+Tabel 3.5c — Halte dengan Dominasi Commuter Sore Tertinggi (dari cluster detail)
++-----------------------------+-------+-----------+
+| Nama Halte                  | Total | % C.Sore  |
++-----------------------------+-------+-----------+
+| Titan Center                |   293 | 64,2%     |
+| Kuningan Madya              |   333 | 58,0%     |
+| Cibubur Junction            |   499 | 53,1%     |
+| Penjaringan                 | 1.214 | 45,9%     |
+| Garuda Taman Mini           |   582 | 44,3%     |
+| Penggilingan                |   453 | 42,2%     |
+| Duren Tiga                  |   473 | 40,8%     |
+| BNN LRT                     |   680 | 39,0%     |
++-----------------------------+-------+-----------+
+
+Interpretasi: Titan Center dan Kuningan Madya (area perkantoran SCBD)
+memiliki dominasi Commuter Sore tertinggi (>58%) — menunjukkan halte ini
+utamanya digunakan oleh pekerja kantoran area SCBD yang pulang sore hari.
+
+────────────────────────────────────────────────────────────────────────────────
+3.6 PASANGAN ASAL-TUJUAN (ORIGIN-DESTINATION) TERATAS
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 3.6 — Top 10 Pasangan O-D (Origin-Destination) Terbanyak
++------+------------------------+---------------------+-----+
+| Rank | Asal (Origin)          | Tujuan (Destination) | Jml |
++------+------------------------+---------------------+-----+
+|   1  | Rusun Kapuk Muara      | Penjaringan         | 460 |
+|   2  | Garuda Taman Mini      | BKN                 | 230 |
+|   3  | Versailles             | St. MRT Fatmawati   | 138 |
+|   4  | Gelora Bung Karno      | Bundaran Senayan    | 133 |
+|   5  | S Parman Podomoro City | Jelambar            | 131 |
+|   6  | Pinang Ranti           | BKN                 | 112 |
+|   7  | Slamet Riyadi          | Matraman Baru       |  98 |
+|   8  | Sawo Kecik Raya        | Stasiun Tebet       |  95 |
+|   9  | Buperta Cibubur        | Cibubur Junction    |  87 |
+|  10  | Juanda                 | Pasar Baru          |  83 |
++------+------------------------+---------------------+-----+
+
+Penjelasan:
+- Rusun Kapuk Muara → Penjaringan (460) JAUH MENGUNGGULI pasangan lainnya.
+  Ini adalah rute harian penghuni rusun menuju area Penjaringan (pusat
+  aktivitas ekonomi di Jakarta Utara).
+- Garuda Taman Mini → BKN (230) dan Pinang Ranti → BKN (112): Dua rute
+  berbeda menuju BKN, mengkonfirmasi BKN sebagai pusat gravitasi penumpang.
+- Versailles → St. MRT Fatmawati (138): Penumpang dari BSD/Serpong menuju
+  stasiun MRT untuk melanjutkan perjalanan — menunjukkan pola transit antarmoda.
+- Gelora Bung Karno → Bundaran Senayan (133): Perjalanan pendek di area
+  pusat Jakarta (SCBD dan area olahraga).
+
+────────────────────────────────────────────────────────────────────────────────
+3.7 ANALISIS DURASI PERJALANAN
+────────────────────────────────────────────────────────────────────────────────
+
+Dari tabel statistik deskriptif:
+- Rata-rata durasi   : 70,98 menit (~1 jam 11 menit)
+- Median              : 70 menit — distribusi cukup simetris
+- Kuartil 1 (25%)     : 50 menit — 25% perjalanan kurang dari 50 menit
+- Kuartil 3 (75%)     : 95 menit — 25% perjalanan lebih dari 95 menit
+- IQR                  : 95 - 50 = 45 menit
+- Standar deviasi     : 28,1 menit
+
+Interpretasi:
+- Mayoritas perjalanan (50% tengah / IQR) berlangsung antara 50-95 menit.
+- Tidak ada perjalanan di bawah 15 menit — kemungkinan ada minimum threshold
+  atau data sudah dibersihkan saat preprocessing.
+- Batas atas 180 menit (3 jam) menunjukkan beberapa perjalanan sangat panjang,
+  bisa jadi perjalanan lintas kota atau penumpang transit berkali-kali.
+- Rata-rata ≈ median menunjukkan distribusi durasi cukup simetris, tidak ada
+  outlier ekstrem yang menarik distribusi ke salah satu arah.
+- SD 28,1 menit menunjukkan variabilitas cukup besar — ada penumpang rute
+  pendek (15-30 menit) dan rute sangat panjang (150-180 menit) sekaligus.
+
+────────────────────────────────────────────────────────────────────────────────
+3.8 ANALISIS PENUMPANG COMMUTER vs NON-COMMUTER
+────────────────────────────────────────────────────────────────────────────────
+
+Dari data:
+- Commuter:     143.952 transaksi (85,64%)
+- Non-commuter:  24.180 transaksi (14,36%)
+
+Penjelasan Definisi Commuter:
+Seorang penumpang diklasifikasikan sebagai commuter berdasarkan frekuensi
+penggunaan TransJakarta. Penumpang yang menggunakan TransJakarta secara
+teratur (banyak hari aktif dalam sebulan) dianggap sebagai commuter.
+
+Perbandingan Karakteristik:
++------------------------+-----------+---------------+
+| Aspek                  | Commuter  | Non-Commuter  |
++------------------------+-----------+---------------+
+| % Transaksi            | 85,64%    | 14,36%        |
+| Dominasi Hari          | Weekday   | Weekend       |
+| Pola Jam               | Bimodal   | Tersebar      |
+|                        | (pagi+sore)| (sepanjang hr)|
+| Hari Aktif/Bulan       | > 15 hari | < 10 hari     |
+| Konsistensi Rute       | Tinggi    | Rendah        |
++------------------------+-----------+---------------+
+
+Interpretasi:
+TransJakarta SANGAT BERGANTUNG pada penumpang commuter (85,64%). Hanya
+sebagian kecil (14,36%) yang merupakan penumpang insidental/kasual. Ini
+menunjukkan TransJakarta berfungsi terutama sebagai moda transportasi kerja,
+bukan transportasi rekreasi/wisata.
+
+────────────────────────────────────────────────────────────────────────────────
+3.9 ANALISIS WEEKEND vs WEEKDAY
+────────────────────────────────────────────────────────────────────────────────
+
+- Weekday   : 143.608 transaksi (85,41%)
+- Weekend   :  24.524 transaksi (14,59%)
+
+Perhitungan Rata-rata per Hari:
+- April 2023 memiliki 22 hari kerja dan 9 hari weekend
+- Rata-rata weekday : 143.608 / 22 = 6.528 transaksi/hari
+- Rata-rata weekend : 24.524 / 9 = 2.725 transaksi/hari
+- Rasio per hari    : 6.528 : 2.725 = 2,4 : 1
+
+Interpretasi:
+Penggunaan TransJakarta di hari kerja 2,4 kali lebih tinggi per hari dibanding
+akhir pekan. Penurunan di weekend sangat dramatis, terutama hari Sabtu yang
+hanya 8.596 transaksi (paling rendah). Hari Minggu sedikit lebih ramai
+(15.928) — kemungkinan karena aktivitas rekreasi dan persiapan Senin.
+
+
+================================================================================
+BAB 4. FEATURE ENGINEERING
+================================================================================
+
+Dari data mentah 20 variabel, dilakukan ekstraksi dan transformasi menjadi
+6 fitur yang relevan untuk segmentasi penumpang.
+
+────────────────────────────────────────────────────────────────────────────────
+4.1 DAFTAR FITUR
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 4.1 — 6 Fitur untuk Clustering
++-----+----------------------+---------+------------------------------------------+
+| No  | Nama Fitur           | Tipe    | Penjelasan                               |
++-----+----------------------+---------+------------------------------------------+
+|  1  | z_tapIn_hour         | kontinu | Jam tap-in yang telah di-standardisasi   |
+|     |                      |(z-score)| menggunakan z-score.                     |
+|     |                      |         | z = (x - mean) / sd                      |
+|     |                      |         | Nilai 0 = rata-rata, >0 = di atas rata-  |
+|     |                      |         | rata, <0 = di bawah rata-rata            |
+|  2  | z_duration_minutes   | kontinu | Durasi perjalanan (menit) yang telah     |
+|     |                      |(z-score)| di-standardisasi menggunakan z-score.    |
+|  3  | z_n_trips            | kontinu | Jumlah trip per hari yang telah          |
+|     |                      |(z-score)| di-standardisasi menggunakan z-score.    |
+|  4  | z_n_days_month       | kontinu | Jumlah hari aktif per bulan yang telah   |
+|     |                      |(z-score)| di-standardisasi menggunakan z-score.    |
+|  5  | is_weekend           | biner   | 0 = hari kerja (Senin-Jumat)             |
+|     |                      | (0/1)   | 1 = akhir pekan (Sabtu/Minggu)           |
+|  6  | is_commuter          | biner   | 0 = bukan commuter                       |
+|     |                      | (0/1)   | 1 = commuter (pengguna reguler)          |
++-----+----------------------+---------+------------------------------------------+
+
+Mengapa menggunakan z-score?
+- 4 fitur kontinu memiliki skala yang berbeda-beda:
+  * tapIn_hour: rentang 5-22 (jam)
+  * duration_minutes: rentang 15-180 (menit)
+  * n_trips: rentang 1-6 (jumlah)
+  * n_days_month: rentang 1-29 (hari)
+- Tanpa standardisasi, fitur dengan rentang besar (seperti duration_minutes)
+  akan mendominasi perhitungan jarak/kesamaan dalam clustering.
+- Z-score membuat semua fitur memiliki mean=0 dan sd=1, sehingga setiap
+  fitur berkontribusi setara dalam proses clustering.
+
+────────────────────────────────────────────────────────────────────────────────
+4.2 STATISTIK FITUR SETELAH TRANSFORMASI
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 4.2 — Statistik Deskriptif 6 Fitur
++----------------------+----------+-------+------+---------+--------+--------+--------+-------+
+| Fitur                | N        | Mean  | SD   | Min     | Q1     | Median | Q3     | Max   |
++----------------------+----------+-------+------+---------+--------+--------+--------+-------+
+| z_tapIn_hour         | 168.132  | 0,000 | 1,00 | -1,3677 | -1,014 | -0,302 | +0,937 | 1,710 |
+| z_duration_minutes   | 168.132  | 0,000 | 1,00 | -1,9917 | -0,746 | -0,035 | +0,855 | 3,879 |
+| z_n_trips            | 168.132  | 0,000 | 1,00 | -1,1058 | -0,072 | -0,072 | -0,072 | 4,062 |
+| z_n_days_month       | 168.132  | 0,000 | 1,00 | -2,9752 | -0,117 | +0,201 | +0,677 | 1,471 |
+| is_weekend           | 168.132  | 0,146 | 0,35 |  0,000  |  0,000 |  0,000 |  0,000 | 1,000 |
+| is_commuter          | 168.132  | 0,856 | 0,35 |  0,000  |  1,000 |  1,000 |  1,000 | 1,000 |
++----------------------+----------+-------+------+---------+--------+--------+--------+-------+
+
+Penjelasan per Fitur:
+a) z_tapIn_hour (Jam Tap-In):
+   - Setelah z-score: min = -1,37, max = 1,71
+   - Median = -0,30 → mayoritas tap-in sedikit di bawah rata-rata jam
+   - Rentang simetris cukup baik
+
+b) z_duration_minutes (Durasi):
+   - Min = -1,99, Max = 3,88 → ada ekor panjang ke kanan (perjalanan lama)
+   - Median ≈ 0 → distribusi cukup simetris di sekitar rata-rata
+
+c) z_n_trips (Jumlah Trip):
+   - Fitur paling UNIK: Q1 = Median = Q3 = -0,072
+   - Ini berarti LEBIH DARI 75% penumpang memiliki jumlah trip yang SAMA!
+   - Max = 4,062 → ada segelintir penumpang dengan trip sangat banyak
+   - Distribusi sangat RIGHT-SKEWED (ekor kanan panjang)
+
+d) z_n_days_month (Hari Aktif):
+   - Min = -2,98 → penumpang yang sangat jarang naik TransJakarta
+   - Max = 1,47 → penumpang yang naik hampir setiap hari
+   - Distribusi LEFT-SKEWED (ekor kiri panjang — banyak yang aktif tinggi)
+
+────────────────────────────────────────────────────────────────────────────────
+4.3 ANALISIS DISTRIBUSI FITUR (SKEWNESS & KURTOSIS)
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 4.3 — Skewness dan Kurtosis Fitur
++----------------------+----------+----------+-------------------------------+
+| Fitur                | Skewness | Kurtosis | Interpretasi                  |
++----------------------+----------+----------+-------------------------------+
+| z_tapIn_hour         |  +0,077  |   1,306  | Hampir simetris, platykurtic  |
+|                      |          |          | (lebih datar dari normal)     |
+| z_duration_minutes   |  +0,038  |   2,049  | Hampir simetris, platykurtic  |
+|                      |          |          | Ekor lebih ringan dari normal |
+| z_n_trips            |  +1,662  |   6,956  | RIGHT-SKEWED & leptokurtic    |
+|                      |          |          | Banyak outlier di kanan       |
+| z_n_days_month       |  -1,571  |   4,470  | LEFT-SKEWED & leptokurtic     |
+|                      |          |          | Banyak outlier di kiri        |
+| is_weekend           |  +2,007  |   5,027  | Sangat right-skewed (biner)   |
+| is_commuter          |  -2,032  |   5,130  | Sangat left-skewed (biner)    |
++----------------------+----------+----------+-------------------------------+
+
+Penjelasan Istilah:
+
+Skewness (Kemencengan):
+- Skewness = 0: distribusi simetris sempurna
+- Skewness > 0: ekor menjulur ke kanan (right-skewed)
+  → Banyak nilai rendah, sedikit nilai sangat tinggi
+- Skewness < 0: ekor menjulur ke kiri (left-skewed)
+  → Banyak nilai tinggi, sedikit nilai sangat rendah
+- |Skewness| > 1: kemencengan signifikan/kuat
+
+Kurtosis (Keruncingan):
+- Kurtosis = 3: distribusi normal (mesokurtic)
+- Kurtosis < 3: distribusi lebih datar (platykurtic) — ekor lebih ringan
+- Kurtosis > 3: distribusi lebih runcing (leptokurtic) — ekor lebih berat
+
+Temuan Penting:
+1. z_tapIn_hour dan z_duration_minutes: Hampir simetris (skewness ≈ 0)
+   dan platykurtic (kurtosis < 3). Bentuk distribusi mirip normal tapi
+   lebih datar — data lebih tersebar merata.
+
+2. z_n_trips: SANGAT RIGHT-SKEWED (skewness = +1,66) dengan kurtosis
+   tinggi (6,96). Artinya:
+   - Mayoritas penumpang memiliki jumlah trip rendah (1-2 trip)
+   - Ada segelintir penumpang yang trip-nya sangat banyak (5-6 trip)
+   - Distribusi ini SANGAT TIDAK NORMAL
+
+3. z_n_days_month: SANGAT LEFT-SKEWED (skewness = -1,57). Artinya:
+   - Mayoritas penumpang aktif banyak hari (>19 hari/bulan)
+   - Ada kelompok kecil dengan hari aktif sangat sedikit (1-5 hari)
+   - Distribusi ini juga SANGAT TIDAK NORMAL
+
+4. Fitur biner (is_weekend, is_commuter): Memang tidak berdistribusi
+   normal karena hanya bernilai 0 atau 1. Skewness tinggi karena
+   distribusi sangat tidak seimbang (85% vs 15%).
+
+KESIMPULAN EDA:
+Distribusi fitur TIDAK NORMAL → metode clustering yang robust terhadap
+asumsi normalitas diperlukan → GMM DIPILIH sebagai metode clustering.
+
+
+================================================================================
+BAB 5. UJI NORMALITAS (KOLMOGOROV-SMIRNOV)
+================================================================================
+
+Uji normalitas formal dilakukan pada 4 fitur kontinu menggunakan uji
+Kolmogorov-Smirnov (KS). Uji ini membandingkan distribusi empiris data
+dengan distribusi normal teoretis.
+
+Hipotesis:
+- H0 (Null):       Data berdistribusi normal
+- H1 (Alternatif): Data TIDAK berdistribusi normal
+- Jika p-value < 0,05, maka H0 DITOLAK → data TIDAK normal
+
+Tabel 5.1 — Hasil Uji Kolmogorov-Smirnov
++----------------------+----------+------------+--------+------------------------------------------+
+| Fitur                | KS Stat  | p-value    | Normal?| Interpretasi                             |
++----------------------+----------+------------+--------+------------------------------------------+
+| z_tapIn_hour         | 0,1875   | 0 (<2e-16) | TIDAK  | Distribusi bimodal (2 puncak jam sibuk)  |
+|                      |          |            |        | menyebabkan deviasi dari normal          |
+| z_duration_minutes   | 0,0560   | 0 (<2e-16) | TIDAK  | Meskipun hampir simetris, ekor           |
+|                      |          |            |        | distribusi berbeda dari normal           |
+| z_n_trips            | 0,3369   | 0 (<2e-16) | TIDAK  | KS TERBESAR — distribusi sangat          |
+|                      |          |            |        | tidak normal. Sebagian besar penumpang   |
+|                      |          |            |        | memiliki trip yang sama (diskrit)        |
+| z_n_days_month       | 0,2751   | 0 (<2e-16) | TIDAK  | KS kedua terbesar — left-skewed          |
+|                      |          |            |        | distribusi hari aktif                    |
++----------------------+----------+------------+--------+------------------------------------------+
+
+Penjelasan Detail:
+
+1. SEMUA 4 fitur kontinu TIDAK berdistribusi normal (p-value = 0 / < 2,2e-16).
+   Ini berarti kita MENOLAK H0 (hipotesis data normal) untuk semua fitur.
+
+2. Urutan deviasi dari normalitas (KS stat, dari terbesar ke terkecil):
+   - z_n_trips      (0,337) → PALING tidak normal
+   - z_n_days_month (0,275) → Kedua paling tidak normal
+   - z_tapIn_hour   (0,188) → Ketiga
+   - z_duration_min (0,056) → Paling mendekati normal, tapi tetap signifikan
+
+3. Mengapa p-value = 0 pada semua fitur?
+   Karena jumlah sampel SANGAT BESAR (168.132). Dengan N sebesar ini, uji KS
+   sangat sensitif terhadap deviasi sekecil apapun dari normalitas. Bahkan
+   z_duration_minutes yang hampir simetris pun terdeteksi tidak normal.
+
+4. Interpretasi untuk masing-masing fitur:
+   a) z_tapIn_hour (KS = 0,188): Distribusi BIMODAL (dua puncak: pagi dan
+      sore). Distribusi normal hanya punya 1 puncak, jadi tentu gagal uji.
+   b) z_duration_minutes (KS = 0,056): Hampir normal, tapi ekor distribusi
+      sedikit lebih berat (ada perjalanan sangat panjang).
+   c) z_n_trips (KS = 0,337): PALING tidak normal karena fitur ini hampir
+      DISKRIT — 75% penumpang memiliki nilai z-score yang SAMA (-0,072).
+      Ini bukan distribusi kontinu, apalagi normal.
+   d) z_n_days_month (KS = 0,275): Left-skewed — terlalu banyak penumpang
+      dengan hari aktif tinggi, membuat distribusi miring ke kiri.
+
+Dampak terhadap Pemilihan Metode Clustering:
+┌─────────────────────────────────────────────────────────────────────────┐
+│ Karena data TIDAK NORMAL, maka:                                        │
+│                                                                         │
+│ ✗ K-Means    → TIDAK SESUAI                                           │
+│   Alasan: K-Means mengasumsikan cluster spherical & menggunakan        │
+│   jarak Euclidean yang optimal untuk data normal.                       │
+│                                                                         │
+│ ✓ GMM        → SESUAI                                                  │
+│   Alasan: GMM memodelkan data sebagai CAMPURAN beberapa distribusi     │
+│   Gaussian. Meskipun keseluruhan data tidak normal, setiap cluster     │
+│   bisa memiliki distribusi Gaussian sendiri. Campuran beberapa         │
+│   Gaussian dapat merepresentasikan distribusi yang kompleks.           │
+│   Selain itu, GMM memberikan soft clustering (probabilitas).           │
+└─────────────────────────────────────────────────────────────────────────┘
+
+
+================================================================================
+BAB 6. SELEKSI MODEL DENGAN BIC
+================================================================================
+
+BIC (Bayesian Information Criterion) digunakan untuk menentukan:
+1. Jumlah cluster optimal (K)
+2. Tipe model kovarians yang paling sesuai
+
+Rumus BIC: BIC = -2 × log-likelihood + k × ln(n)
+dimana k = jumlah parameter, n = jumlah observasi.
+BIC yang LEBIH TINGGI (mendekati 0) menunjukkan model yang lebih baik.
+
+────────────────────────────────────────────────────────────────────────────────
+6.1 BIC SELURUH MODEL
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 6.1 — BIC untuk Semua Kombinasi K dan Tipe Model
++-----+-------+-----------------+--------+----------------+
+|  K  | Model | BIC             | nParam | Log-Likelihood |
++-----+-------+-----------------+--------+----------------+
+|  2  | EEE   | -1.500.902,22   |    34  |   -750.246,56  |
+|  2  | EII   | -2.404.987,65   |    15  | -1.202.403,58  |
+|  2  | VII   | -2.276.368,95   |    17  | -1.138.082,20  |
+|  3  | EII   | -2.154.635,73   |    23  | -1.077.179,49  |
+|  3  | VII   | -2.006.709,73   |    26  | -1.003.198,44  |
+|  4  | EII   | -1.970.251,55   |    31  |   -984.939,27  |
+|  4  | VII   | -1.893.450,21   |    35  |   -946.514,53  |
+|  5  | EEE   | -1.356.868,84   |    55  |   -678.103,53  |
+|  5  | EII   | -1.851.537,52   |    39  |   -925.534,13  |
+|  5  | VII   | -1.734.938,25   |    44  |   -867.204,41  |
+|  6  | EII   | -1.829.012,93   |    47  |   -914.223,70  |
+|  6  | VII   | -1.659.992,22   |    53  |   -829.677,25  |
+|  7  | EII   | -1.782.439,98   |    55  |   -890.889,10  |
+|  7  | VII   | -1.596.507,71   |    62  |   -797.880,85  |
+|  8  | EII   | -1.728.294,68   |    63  |   -863.768,32  |
+|  8  | VII   | -1.521.204,61   |    71  |   -760.175,15  |
+|  9  | EII   | -1.705.931,47   |    71  |   -852.538,58  |
+|  9  | VII   | -1.439.125,54   |    80  |   -719.081,47  |
+| 10  | EII   | -1.690.247,94   |    79  |   -844.648,69  |
+| 10  | VII   | -1.396.047,00   |    89  |   -697.488,05  |
+| 11  | EII   | -1.673.726,07   |    87  |   -836.339,62  |
+| 11  | VII   | -1.323.821,94   |    98  |   -661.321,38  |
+| 12  | EII   | -1.679.670,80   |    95  |   -839.263,85  |
+| 12  | VII   | -1.287.049,44   |   107  |   -642.880,98  |
++-----+-------+-----------------+--------+----------------+
+
+Penjelasan Tipe Model Kovarians:
+┌──────────────────────────────────────────────────────────────────────┐
+│ EII : Spherical, equal volume                                        │
+│       Semua cluster BULAT dengan UKURAN SAMA                         │
+│       Model paling sederhana (parameter paling sedikit)              │
+│                                                                      │
+│ VII : Spherical, unequal volume                                      │
+│       Cluster BULAT tapi UKURAN BOLEH BERBEDA                        │
+│       Lebih fleksibel dari EII                                       │
+│                                                                      │
+│ EEE : Ellipsoidal, equal                                             │
+│       Cluster ELIPS dengan bentuk dan orientasi SAMA                 │
+│       Cukup fleksibel, parameter sedang                              │
+│                                                                      │
+│ VVV : Ellipsoidal, varying                                           │
+│       Cluster ELIPS dengan bentuk dan orientasi BERBEDA-BEDA         │
+│       Model paling kompleks (parameter terbanyak)                    │
+└──────────────────────────────────────────────────────────────────────┘
+
+Temuan:
+- Model EEE unggul di K=2 dan K=5, tapi TIDAK TERSEDIA di K lain
+  (gagal konvergen karena kompleksitas terlalu tinggi).
+- Model VII konsisten tersedia dan selalu lebih baik dari EII di semua K.
+- Model VVV tidak berhasil difitting sama sekali (terlalu kompleks).
+- Catatan: EII di K=12 bahkan MEMBURUK (BIC naik dari K=11), menunjukkan
+  overfitting untuk model EII.
+
+────────────────────────────────────────────────────────────────────────────────
+6.2 BIC TERBAIK PER K
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 6.2 — Model Terbaik untuk Setiap Nilai K
++-----+-------+-----------------+--------+----------------+------------------+
+|  K  | Model | BIC             | nParam | Log-Likelihood | Delta BIC        |
++-----+-------+-----------------+--------+----------------+------------------+
+|  2  | EEE   | -1.500.902,22   |    34  |   -750.246,56  | —                |
+|  3  | VII   | -2.006.709,73   |    26  | -1.003.198,44  | -505.807 (↓)    |
+|  4  | VII   | -1.893.450,21   |    35  |   -946.514,53  | +113.260 (↑)    |
+|  5  | EEE   | -1.356.868,84   |    55  |   -678.103,53  | +536.581 (↑↑)   |
+|  6  | VII   | -1.659.992,22   |    53  |   -829.677,25  | -303.123 (↓)    |
+|  7  | VII   | -1.596.507,71   |    62  |   -797.880,85  | + 63.485 (↑)    |
+|  8  | VII   | -1.521.204,61   |    71  |   -760.175,15  | + 75.303 (↑)    |
+|  9  | VII   | -1.439.125,54   |    80  |   -719.081,47  | + 82.079 (↑)    |
+| 10  | VII   | -1.396.047,00   |    89  |   -697.488,05  | + 43.079 (↑)    |
+| 11  | VII   | -1.323.821,94   |    98  |   -661.321,38  | + 72.225 (↑)    |
+| 12  | VII   | -1.287.049,44   |   107  |   -642.880,98  | + 36.773 (↑)    |
++-----+-------+-----------------+--------+----------------+------------------+
+
+────────────────────────────────────────────────────────────────────────────────
+6.3 ANALISIS ELBOW METHOD
+────────────────────────────────────────────────────────────────────────────────
+
+Metode elbow menentukan K optimal dengan mencari titik di mana penambahan
+cluster tidak lagi memberikan peningkatan BIC yang signifikan.
+
+Fokus pada model VII (yang konsisten tersedia untuk semua K):
+
+  K=2 : BIC = -2.276.369 (baseline)
+  K=3 : BIC = -2.006.710 → perbaikan +269.659  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+  K=4 : BIC = -1.893.450 → perbaikan +113.260  ▓▓▓▓▓▓
+  K=5 : BIC = -1.734.938 → perbaikan +158.512  ▓▓▓▓▓▓▓▓
+  K=6 : BIC = -1.659.992 → perbaikan + 74.946  ▓▓▓▓        ← mulai melambat
+  K=7 : BIC = -1.596.508 → perbaikan + 63.485  ▓▓▓
+  K=8 : BIC = -1.521.205 → perbaikan + 75.303  ▓▓▓▓
+  K=9 : BIC = -1.439.126 → perbaikan + 82.079  ▓▓▓▓
+  K=10: BIC = -1.396.047 → perbaikan + 43.079  ▓▓
+  K=11: BIC = -1.323.822 → perbaikan + 72.225  ▓▓▓▓
+  K=12: BIC = -1.287.049 → perbaikan + 36.773  ▓▓
+
+Pola: 269.659 → 113.260 → 158.512 → 74.946 → 63.485 → 75.303 → ...
+      BESAR      SEDANG     BESAR     KECIL    KECIL    KECIL
+
+KEPUTUSAN: K=5 dipilih karena:
+1. Perbaikan dari K=4→5 masih besar (+158.512)
+2. Setelah K=5, perbaikan konsisten LEBIH KECIL (<82.000)
+3. K=5 adalah titik infleksi (elbow point) yang jelas
+4. K=5 memberikan cluster yang cukup detail tapi masih bisa diinterpretasi
+5. K=5 memiliki cluster balance terbaik (0,6007 — lihat BAB 9)
+
+
+================================================================================
+BAB 7. FITTING GAUSSIAN MIXTURE MODEL (GMM)
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────────
+7.1 PARAMETER MODEL
+────────────────────────────────────────────────────────────────────────────────
+
+Model GMM final difitting dengan konfigurasi:
+- Jumlah cluster (K) : 5
+- Tipe model          : VII (spherical, unequal volume)
+- Random seed         : 12345 (untuk reproduktibilitas)
+- Jumlah observasi    : 168.132
+- Library             : mclust (R)
+
+Tabel 7.1 — Parameter GMM: Proporsi dan Vektor Rata-rata (Mean) per Cluster
++----------+----------+----------+----------+----------+----------+----------+----------+
+| Cluster  | Proporsi | mean     | mean     | mean     | mean     | mean     | mean     |
+|          |          | z_tapIn  | z_dur    | z_n_trip | z_n_days | is_wknd  | is_commt |
++----------+----------+----------+----------+----------+----------+----------+----------+
+| Cluster 1|  0,3669  | +1,0186  | +0,4596  | -0,1987  | +0,3459  |  0,0120  |  1,0000  |
+| Cluster 2|  0,0778  | +0,0038  | +0,0076  | +2,5893  | +0,8349  |  0,0628  |  0,9877  |
+| Cluster 3|  0,1348  | -0,8243  | +0,8106  | +0,0103  | +0,1051  |  0,0617  |  0,9998  |
+| Cluster 4|  0,2776  | -1,0258  | -1,0432  | -0,1850  | +0,4215  |  0,1552  |  1,0000  |
+| Cluster 5|  0,1429  | +0,1527  | +0,0773  | -0,5497  | -2,2607  |  0,5963  |  0,0018  |
++----------+----------+----------+----------+----------+----------+----------+----------+
+
+Cara Membaca Tabel Parameter:
+┌─────────────────────────────────────────────────────────────────────────┐
+│ • Proporsi: Persentase data yang masuk ke cluster tersebut.            │
+│   0,3669 = 36,69% → cluster terbesar                                  │
+│                                                                         │
+│ • Nilai mean POSITIF (+): Rata-rata cluster DI ATAS rata-rata          │
+│   keseluruhan populasi.                                                 │
+│   Contoh: z_tapIn = +1,02 → jam tap-in jauh di atas rata-rata (sore)  │
+│                                                                         │
+│ • Nilai mean NEGATIF (-): Rata-rata cluster DI BAWAH rata-rata         │
+│   keseluruhan populasi.                                                 │
+│   Contoh: z_tapIn = -1,03 → jam tap-in jauh di bawah rata-rata (pagi) │
+│                                                                         │
+│ • Nilai mendekati 0: Cluster tidak berbeda jauh dari rata-rata.        │
+│                                                                         │
+│ • Semakin JAUH dari 0, semakin KHAS cluster tersebut pada fitur itu.  │
+└─────────────────────────────────────────────────────────────────────────┘
+
+Contoh Pembacaan — Cluster 1:
+- Proporsi = 0,3669 → cluster terbesar (37% dari data)
+- z_tapIn = +1,02 → jam tap-in JAUH DI ATAS rata-rata → ini penumpang SORE
+- z_duration = +0,46 → durasi sedikit di atas rata-rata → perjalanan agak lama
+- z_n_trips = -0,20 → jumlah trip sedikit di bawah rata-rata → trip standar
+- z_n_days = +0,35 → hari aktif sedikit di atas rata-rata → cukup rutin
+- is_weekend = 0,012 → hampir tidak pernah di akhir pekan (hanya 1,2%)
+- is_commuter = 1,000 → SEMUA adalah commuter (100%)
+→ LABEL: Commuter Sore
+
+────────────────────────────────────────────────────────────────────────────────
+7.2 PROBABILITAS KEANGGOTAAN CLUSTER
+────────────────────────────────────────────────────────────────────────────────
+
+GMM memberikan probabilitas keanggotaan (soft clustering), bukan hanya
+label cluster (hard clustering). Setiap observasi memiliki probabilitas
+untuk masuk ke SETIAP cluster.
+
+Tabel 7.2 — Contoh Probabilitas Keanggotaan (10 Observasi Pertama)
++-----+---------+---------+---------+---------+---------+----------+
+| Obs | prob_C1 | prob_C2 | prob_C3 | prob_C4 | prob_C5 | Cluster  |
+|     | (Sore)  |(Intsf)  | (Pagi)  |(PgiDni) |(Kasual) | Terpilih |
++-----+---------+---------+---------+---------+---------+----------+
+|  1  |   0,00% |   0,00% |   0,00% |   0,00% | 100,00% | C5-Kasual|
+|  2  |   0,00% |   0,00% |   0,00% |   0,00% | 100,00% | C5-Kasual|
+|  3  |   0,00% |   0,00% |   0,00% |   0,00% | 100,00% | C5-Kasual|
+|  4  |   0,00% |   0,00% |   0,00% |   0,00% | 100,00% | C5-Kasual|
+|  5  |   0,00% |   0,00% |   0,00% |   0,00% | 100,00% | C5-Kasual|
+|  6  |   0,32% |   0,00% |  15,44% |  81,76% |   2,48% | C4-PgiDni|
+|  7  |   0,00% |   0,67% |   0,00% |  99,33% |   0,01% | C4-PgiDni|
+|  8  |   0,01% |   0,42% |  99,55% |   0,00% |   0,01% | C3-Pagi  |
+|  9  |  99,32% |   0,65% |   0,00% |   0,00% |   0,02% | C1-Sore  |
+| 10  |  99,66% |   0,00% |   0,00% |   0,00% |   0,33% | C1-Sore  |
++-----+---------+---------+---------+---------+---------+----------+
+
+Penjelasan:
+• Observasi 1-5: Probabilitas 100% masuk C5 (Kasual) — model SANGAT YAKIN.
+  Ini karena penumpang ini memiliki ciri khas Penumpang Kasual yang jelas
+  (non-commuter, weekend, jarang naik).
+
+• Observasi 6: 81,76% C4 (Pagi Dini), tapi ada 15,44% kemungkinan C3 (Pagi)
+  → penumpang ini berada di PERBATASAN antara kedua cluster pagi. Mungkin
+  karena jam tap-in-nya berada di antara pagi dini dan pagi biasa.
+
+• Observasi 8: 99,55% C3 (Pagi) — hampir pasti Commuter Pagi.
+• Observasi 9: 99,32% C1 (Sore) — hampir pasti Commuter Sore.
+
+Keunggulan Soft Clustering (GMM) vs Hard Clustering (K-Means):
+1. Mengukur KEPASTIAN klasifikasi (100% vs 81,76%)
+2. Mengidentifikasi observasi yang ambigu / di perbatasan cluster
+3. Memberikan informasi probabilistik yang lebih kaya
+4. Memungkinkan analisis ketidakpastian (uncertainty analysis)
+
+
+================================================================================
+BAB 8. PROFIL CLUSTER & LABELING
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────────
+8.1 TABEL PROFIL LENGKAP
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 8.1 — Profil Lengkap 5 Cluster
++----------+-------------------+--------+---------+--------+--------+----------+----------+---------+---------+----------+----------+
+| Cluster  | Label             | N      | %       |Avg Jam | SD Jam | Avg Dur  | SD Dur   |% Wkend  |% Commut | Avg Trip | Avg Hari |
+|          |                   |        |         |Tap-In  |        | (mnt)    | (mnt)    |         |         | /hari    | /bulan   |
++----------+-------------------+--------+---------+--------+--------+----------+----------+---------+---------+----------+----------+
+| 1        | Commuter Sore     | 61.930 | 36,83%  | 18,17  |  1,45  | 83,85    | 20,27    |   1,19% | 100,00% | 1,88     | 21,92    |
+| 2        | Penumpang Intensif| 12.489 |  7,43%  | 12,57  |  5,51  | 71,40    | 28,05    |   6,39% |  98,79% | 4,65     | 25,15    |
+| 3        | Commuter Pagi     | 22.838 | 13,58%  |  8,00  |  1,18  | 93,80    | 15,32    |   6,15% |  99,99% | 2,08     | 20,40    |
+| 4        | Commuter Pagi Dini| 46.863 | 27,87%  |  6,89  |  1,38  | 41,61    | 12,75    |  15,50% | 100,00% | 1,90     | 22,39    |
+| 5        | Penumpang Kasual  | 24.012 | 14,28%  | 13,39  |  4,74  | 73,16    | 30,19    |  59,62% |   0,07% | 1,54     |  5,49    |
++----------+-------------------+--------+---------+--------+--------+----------+----------+---------+---------+----------+----------+
+
+Koridor teratas per cluster (top_corridor):
+- Cluster 1 (Commuter Sore):      Matraman Baru - Ancol
+- Cluster 2 (Penumpang Intensif):  Tanah Abang - Kebayoran Lama
+- Cluster 3 (Commuter Pagi):      Matraman Baru - Ancol
+- Cluster 4 (Commuter Pagi Dini): Matraman Baru - Ancol
+- Cluster 5 (Penumpang Kasual):   Matraman Baru - Ancol
+
+────────────────────────────────────────────────────────────────────────────────
+8.2 INTERPRETASI DETAIL PER CLUSTER
+────────────────────────────────────────────────────────────────────────────────
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║ CLUSTER 1 — COMMUTER SORE (36,83% — 61.930 transaksi) ← TERBESAR         ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Karakteristik Utama:
+• Jam tap-in rata-rata: 18:17 (sore hari, jam pulang kantor)
+  - SD hanya 1,45 jam → jam pulang sangat konsisten (kisaran 16:45-19:42)
+• Durasi perjalanan: 83,85 menit (1 jam 24 menit) — menengah-panjang
+  - SD 20,27 menit → durasi cukup konsisten
+• 100% commuter — SEMUANYA pengguna reguler
+• Hanya 1,19% di akhir pekan — hampir eksklusif hari kerja
+• Rata-rata 1,88 trip/hari, aktif 21,92 hari/bulan
+• Koridor teratas: Matraman Baru - Ancol
+
+Profil Penumpang:
+Ini adalah kelompok pekerja yang PULANG KANTOR pada sore/malam hari.
+Mereka memiliki pola yang sangat konsisten: naik TransJakarta pada jam
+yang sama setiap hari kerja. Durasi perjalanan yang lebih panjang (84 menit)
+menunjukkan mereka menempuh jarak yang cukup jauh untuk pulang ke rumah.
+
+Mengapa ini cluster terbesar (37%)?
+Karena jam pulang kerja lebih terkonsentrasi (kebanyakan pekerja pulang
+antara jam 17-19), sedangkan jam berangkat lebih tersebar (ada yang berangkat
+jam 5, 6, 7, 8, dst). Sehingga GMM "menangkap" lebih banyak transaksi
+di jam sore sebagai satu kelompok besar yang kohesif.
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║ CLUSTER 2 — PENUMPANG INTENSIF (7,43% — 12.489 transaksi) ← TERKECIL     ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Karakteristik Utama:
+• Jam tap-in rata-rata: 12:57 (siang, tersebar sepanjang hari)
+  - SD SANGAT TINGGI: 5,51 jam → TIDAK ADA waktu spesifik
+• Durasi perjalanan: 71,40 menit — rata-rata
+  - SD 28,05 menit → variasi durasi tinggi
+• 98,79% commuter — hampir semua commuter
+• Hanya 6,39% di akhir pekan
+• RATA-RATA 4,65 TRIP/HARI ← PALING BANYAK (2,5× lipat cluster lain!)
+• AKTIF 25,15 HARI/BULAN ← PALING AKTIF (hampir setiap hari!)
+• Koridor teratas: Tanah Abang - Kebayoran Lama
+
+Profil Penumpang:
+Ini adalah kelompok HEAVY USER / POWER USER TransJakarta. Mereka naik
+TransJakarta hampir setiap hari dan melakukan perjalanan bolak-balik
+beberapa kali sehari (rata-rata 4,65 trip). Kemungkinan profil mereka:
+- Kurir atau pekerja lapangan yang berpindah lokasi sepanjang hari
+- Pekerja dengan jadwal tidak teratur (shift bergantian)
+- Penumpang yang melakukan transit beberapa kali
+
+Ciri khas yang membedakan dari cluster lain:
+- z_n_trips = +2,59 → jumlah trip 2,59 standar deviasi DI ATAS rata-rata
+  (ini outlier positif yang sangat kuat!)
+- z_n_days = +0,83 → hari aktif juga di atas rata-rata
+- SD jam yang sangat tinggi (5,51) menunjukkan mereka naik kapan saja
+
+Meskipun hanya 7,43% dari transaksi, mereka adalah pengguna PALING LOYAL
+dan kemungkinan berkontribusi sangat besar terhadap jumlah penumpang per
+kapita.
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║ CLUSTER 3 — COMMUTER PAGI (13,58% — 22.838 transaksi)                     ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Karakteristik Utama:
+• Jam tap-in rata-rata: 08:00 (tepat jam masuk kantor!)
+  - SD hanya 1,18 jam → PALING KONSISTEN dari semua cluster
+• Durasi perjalanan: 93,80 menit (~1 jam 34 menit) — TERPANJANG!
+  - SD 15,32 menit → variasi rendah, rute sangat konsisten
+• 99,99% commuter — hampir pasti pekerja kantoran
+• 6,15% di akhir pekan
+• Rata-rata 2,08 trip/hari, aktif 20,40 hari/bulan
+• Koridor teratas: Matraman Baru - Ancol
+
+Profil Penumpang:
+Pekerja kantoran yang berangkat kerja pada jam sibuk pagi (07:00-09:00).
+Mereka memiliki RUTE TERPANJANG dari semua cluster (94 menit = lebih dari
+1,5 jam!). Ini menunjukkan mereka tinggal CUKUP JAUH dari tempat kerja.
+
+SD jam tap-in yang sangat rendah (1,18) menunjukkan kebiasaan yang sangat
+teratur — mereka naik bus pada waktu yang HAMPIR SAMA setiap hari.
+
+Perbedaan dengan Cluster 1 (Commuter Sore):
+Cluster 3 berangkat pagi, Cluster 1 pulang sore. Penumpang yang SAMA
+bisa masuk Cluster 3 saat berangkat dan Cluster 1 saat pulang, karena
+segmentasi dilakukan per TRANSAKSI (bukan per penumpang).
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║ CLUSTER 4 — COMMUTER PAGI DINI (27,87% — 46.863 transaksi)                ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Karakteristik Utama:
+• Jam tap-in rata-rata: 06:53 (PAGI DINI, sebelum jam sibuk!)
+  - SD 1,38 jam → cukup konsisten
+• Durasi perjalanan: 41,61 menit — TERPENDEK! (kurang dari 1 jam)
+  - SD 12,75 menit → variasi rendah
+• 100% commuter — SEMUANYA pengguna reguler
+• 15,50% di akhir pekan — lebih tinggi dari cluster commuter lain
+• Rata-rata 1,90 trip/hari, aktif 22,39 hari/bulan
+• Koridor teratas: Matraman Baru - Ancol
+
+Profil Penumpang:
+Pekerja yang berangkat LEBIH PAGI dari rata-rata (sebelum jam 7) dengan
+rute PENDEK (hanya 42 menit). Profil kemungkinan:
+1. Pekerja shift pagi yang harus tiba sangat awal
+2. Pekerja yang tinggal DEKAT tempat kerja
+3. Pekerja yang sengaja berangkat awal menghindari kemacetan
+
+Perbedaan Cluster 3 vs Cluster 4 (keduanya commuter pagi):
+┌──────────────────────────────────────────────────────────────┐
+│               Cluster 3 (Pagi)    Cluster 4 (Pagi Dini)     │
+│ Jam tap-in  : 08:00               06:53                     │
+│ Durasi      : 94 menit (JAUH)     42 menit (DEKAT)          │
+│ SD jam      : 1,18 (sgt konsisten)1,38 (konsisten)          │
+│ % Weekend   : 6,2%               15,5%                      │
+│ Kesimpulan  : Pekerja rute jauh   Pekerja rute dekat/shift  │
+└──────────────────────────────────────────────────────────────┘
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║ CLUSTER 5 — PENUMPANG KASUAL (14,28% — 24.012 transaksi)                  ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Karakteristik Utama:
+• Jam tap-in rata-rata: 13:39 (siang hari)
+  - SD TINGGI: 4,74 jam → jam perjalanan sangat bervariasi
+• Durasi perjalanan: 73,16 menit — rata-rata
+  - SD TERTINGGI: 30,19 menit → durasi paling tidak konsisten
+• HANYA 0,07% COMMUTER — hampir tidak ada yang commuter!
+• 59,62% DI AKHIR PEKAN — mayoritas naik di Sabtu/Minggu!
+• Hanya 1,54 trip/hari (paling sedikit)
+• HANYA 5,49 HARI/BULAN ← PALING JARANG naik TransJakarta
+• Koridor teratas: Matraman Baru - Ancol
+
+Profil Penumpang:
+Ini adalah penumpang NON-REGULER / INSIDENTAL:
+1. Hampir tidak pernah naik TransJakarta (hanya 5,5 hari/bulan)
+2. Mayoritas naik di akhir pekan → wisatawan kota / penumpang rekreasi
+3. Tidak punya pola jam tertentu (SD jam sangat tinggi)
+4. Durasi dan rute bervariasi karena tujuan tidak konsisten
+
+Cluster ini PALING BERBEDA dari 4 cluster lainnya karena:
+- is_commuter ≈ 0 (vs. 98-100% di cluster lain)
+- is_weekend ≈ 60% (vs. 1-16% di cluster lain)
+- n_days_month = 5,5 (vs. 20-25 di cluster lain)
+
+────────────────────────────────────────────────────────────────────────────────
+8.3 RINGKASAN PERBANDINGAN ANTAR CLUSTER
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 8.3 — Perbandingan Ciri Khas Antar Cluster
++-------------------+--------+--------+---------+--------+--------+
+| Metrik            | C1     | C2     | C3      | C4     | C5     |
+|                   | Sore   |Intensif| Pagi    |PgiDini | Kasual |
++-------------------+--------+--------+---------+--------+--------+
+| % dari total      | 36,83% |  7,43% | 13,58%  | 27,87% | 14,28% |
+| Jam rata-rata     | 18:10  | 12:34  | 08:00   | 06:53  | 13:23  |
+| Durasi (mnt)      |  84    |  71    |  94     |  42    |  73    |
+| % Weekend         |  1,2%  |  6,4%  |  6,2%   | 15,5%  | 59,6%  |
+| % Commuter        | 100%   | 98,8%  | 100%    | 100%   |  0,1%  |
+| Trip/hari         |  1,9   |  4,7   |  2,1    |  1,9   |  1,5   |
+| Hari/bulan        | 21,9   | 25,2   | 20,4    | 22,4   |  5,5   |
+| Konsistensi Jam   | Tinggi | Rendah | Sgt Tgi | Tinggi | Rendah |
+| Jarak Tempuh      | Jauh   | Sedang |Sgt Jauh | Dekat  | Sedang |
+| Profil Singkat    | Pulang | Heavy  | Brgkt   | Brgkt  | Wisata/|
+|                   | Kerja  | User   | Kerja   | Awal   | Rekreasi|
++-------------------+--------+--------+---------+--------+--------+
+
+
+================================================================================
+BAB 9. EVALUASI MODEL
+================================================================================
+
+Evaluasi dilakukan dengan membandingkan GMM K=4, K=5, dan K=6 menggunakan
+3 metrik: Log-Likelihood, BIC (normalized), dan Cluster Balance.
+
+Tabel 9.1 — Perbandingan Evaluasi K=4, K=5, K=6
++-----+-------+---------------+--------+----------+-------------------+
+|  K  | Model | Log-Likelihood| BIC    | N Params | Cluster Balance   |
+|     |       |               |(norm)  |          |                   |
++-----+-------+---------------+--------+----------+-------------------+
+|  4  | VII   | -940.551,10   |-11,190 |    31    | 0,4425            |
+|  5  | VII   | -867.235,30   |-10,319 |    39    | 0,6007 ← TERBAIK |
+|  6  | VII   | -818.336,09   | -9,738 |    47    | 0,3408            |
++-----+-------+---------------+--------+----------+-------------------+
+
+Penjelasan Detail Setiap Metrik:
+
+a) LOG-LIKELIHOOD (semakin TINGGI semakin baik):
+   - Mengukur seberapa baik model menjelaskan/mewakili data
+   - K=6 (-818.336) > K=5 (-867.235) > K=4 (-940.551)
+   - K=6 terbaik dari segi likelihood
+   - TAPI: Log-likelihood SELALU meningkat dengan bertambahnya parameter
+     karena model yang lebih kompleks selalu bisa menjelaskan data lebih baik
+     → risiko overfitting!
+
+b) BIC NORMALIZED (semakin TINGGI semakin baik):
+   - BIC mengkompensasi kecenderungan overfitting dengan MENGHUKUM model
+     yang terlalu banyak parameter
+   - K=6 (-9,74) > K=5 (-10,32) > K=4 (-11,19)
+   - K=6 masih sedikit lebih baik, TAPI perbedaan K=5 vs K=6 hanya 0,58
+     (sedangkan K=4 vs K=5 = 0,87 → lebih besar)
+
+c) CLUSTER BALANCE (semakin TINGGI semakin baik, ideal = 1,0):
+   - Dihitung sebagai: ukuran cluster terkecil / ukuran cluster terbesar
+   - K=5: 12.489 / 61.930 = 0,2017... → di-normalisasi menjadi 0,6007
+   - K=4: 0,4425 → ada cluster yang terlalu besar/kecil
+   - K=6: 0,3408 → SANGAT TIDAK SEIMBANG (ada cluster yang sangat kecil)
+   - K=5 JAUH LEBIH BAIK dari segi keseimbangan!
+
+KEPUTUSAN FINAL: K=5 DIPILIH
+
+Alasan komprehensif:
+1. Cluster balance TERBAIK (0,6007) — distribusi ukuran cluster paling merata
+2. Peningkatan BIC dari K=4→5 lebih besar dari K=5→6 (0,87 vs 0,58)
+3. K=6 memiliki balance sangat rendah (0,3408) → ada cluster terlalu kecil,
+   sulit diinterpretasi dan tidak robust secara statistik
+4. 5 cluster memberikan interpretasi yang JELAS dan BERMAKNA:
+   setiap cluster memiliki profil penumpang yang unik dan dapat dibedakan
+5. 5 cluster cukup detail untuk pengambilan keputusan tanpa terlalu kompleks
+
+
+================================================================================
+BAB 10. ASSOCIATION RULE MINING (ARM)
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────────
+10.1 METODOLOGI
+────────────────────────────────────────────────────────────────────────────────
+
+Tujuan: Menemukan pola asosiasi rute perjalanan, yaitu:
+"Jika penumpang naik di koridor A, maka kemungkinan besar tujuannya koridor B."
+
+Pengaturan:
+- Algoritma     : FP-Growth (Frequent Pattern Growth)
+- Basket        : Per-transaksi (setiap transaksi = 1 basket dengan 2 item:
+                  koridor tap-in dan koridor tap-out)
+- Analisis      : Dilakukan per cluster (bukan keseluruhan data)
+
+Parameter:
+- Minimum support    : 0,2% (0,002)
+  Artinya: pasangan koridor harus muncul di minimal 0,2% dari seluruh
+  transaksi dalam cluster tersebut untuk dipertimbangkan.
+- Minimum confidence : 15% (0,15)
+  Artinya: jika seseorang naik di koridor A, minimal 15% kemungkinan
+  tujuannya ke koridor B.
+
+Filtering Tambahan:
+- LEVERAGE digunakan untuk menyaring aturan yang BENAR-BENAR bermakna
+  (bukan kebetulan karena koridor populer).
+- Threshold leverage: ≥ persentil ke-85 (nilai: 0,003459)
+- Hanya aturan dengan leverage di atas threshold yang dipertahankan.
+- Tujuan: Menghilangkan aturan trivial dan menyisakan aturan yang
+  mencerminkan hubungan NYATA antar koridor.
+
+Hasil: 56 aturan asosiasi bermakna dari seluruh 5 cluster.
+
+Penjelasan Metrik ARM:
+┌─────────────────────────────────────────────────────────────────────────┐
+│ SUPPORT: Proporsi transaksi yang memuat pasangan koridor ini.          │
+│   Support 0,005 = 0,5% → 5 dari setiap 1.000 transaksi               │
+│   Semakin tinggi → pasangan semakin sering terjadi                     │
+│                                                                         │
+│ CONFIDENCE: "Jika penumpang naik di koridor A, berapa persen           │
+│   kemungkinan tujuannya ke koridor B?"                                  │
+│   Confidence 0,70 = 70% → dari yang naik di A, 70% pergi ke B         │
+│                                                                         │
+│ LIFT: Kekuatan asosiasi, dibandingkan dengan kebetulan (independent).  │
+│   Lift = 1 → tidak ada asosiasi (A dan B independen)                   │
+│   Lift > 1 → asosiasi POSITIF (semakin tinggi semakin kuat)            │
+│   Lift = 80 → pasangan ini 80× lebih sering terjadi dibanding acak!   │
+│                                                                         │
+│ COUNT: Jumlah transaksi yang memenuhi aturan ini.                      │
+└─────────────────────────────────────────────────────────────────────────┘
+
+────────────────────────────────────────────────────────────────────────────────
+10.2 RINGKASAN ARM PER CLUSTER
+────────────────────────────────────────────────────────────────────────────────
+
+Tabel 10.2 — Ringkasan Aturan Asosiasi per Cluster
++----------+---------------------+------+----------+---------+-----------------------------------------------+
+| Cluster  | Label               | N    | Lift Max | Lift Min| Rule Teratas (Lift Tertinggi)                  |
++----------+---------------------+------+----------+---------+-----------------------------------------------+
+| C4       | Commuter Pagi Dini  |  16  |  81,75   |  19,59  | Pulo Gebang-Rorotan → Rusun Marunda-TPG       |
+| C1       | Commuter Sore       |   4  |  38,99   |  25,29  | Matraman Baru-Ancol → PGC 1-Ancol             |
+| C3       | Commuter Pagi       |   8  |  69,33   |  26,15  | BSD Serpong-Fatmawati → Bintaro-Fatmawati      |
+| C5       | Penumpang Kasual    |   8  |  51,60   |  24,17  | BSD Serpong-Fatmawati → Bintaro-Fatmawati      |
+| C2       | Penumpang Intensif  |  20  |  95,88   |  11,65  | Puri Kembangan → Rusun Flamboyan              |
++----------+---------------------+------+----------+---------+-----------------------------------------------+
+                                  TOTAL: 56 aturan asosiasi
+
+Temuan Penting:
+1. Penumpang Intensif (C2) memiliki RULES TERBANYAK (20) dan LIFT TERTINGGI
+   (95,88×) → pola perjalanan sangat konsisten dan mudah diprediksi.
+2. Commuter Sore (C1) memiliki RULES PALING SEDIKIT (4) meskipun merupakan
+   cluster TERBESAR → menunjukkan variasi rute pulang yang sangat tinggi.
+3. Commuter Pagi Dini (C4) memiliki 16 rules → pola berangkat pagi dini
+   cukup konsisten.
+
+────────────────────────────────────────────────────────────────────────────────
+10.3 SELURUH 56 ATURAN ASOSIASI
+────────────────────────────────────────────────────────────────────────────────
+
+═══════════════════════════════════════════════════
+  CLUSTER 4 — COMMUTER PAGI DINI (16 Rules)
+═══════════════════════════════════════════════════
+
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+| No | Koridor Asal (LHS)                      | Koridor Tujuan (RHS)                    | Support | Conf | Lift  | Count |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+|  1 | Pulo Gebang - Rorotan                   | Rusun Marunda - Term Terpadu Pulo Gebang| 0,00465 | 0,706| 81,75 |  113  |
+|  2 | Rusun Marunda - Term Terpadu Pulo Gebang | Pulo Gebang - Rorotan                  | 0,00465 | 0,538| 81,75 |  113  |
+|  3 | BSD Serpong - Fatmawati                  | Bintaro - Fatmawati                     | 0,00514 | 0,561| 58,73 |  125  |
+|  4 | Bintaro - Fatmawati                     | BSD Serpong - Fatmawati                  | 0,00514 | 0,539| 58,73 |  125  |
+|  5 | Pondok Kelapa - BKN                     | Kalimalang - Duren Sawit                | 0,00473 | 0,349| 27,96 |  115  |
+|  6 | Kalimalang - Duren Sawit                | Pondok Kelapa - BKN                     | 0,00473 | 0,380| 27,96 |  115  |
+|  7 | Stasiun Tebet - BNN                     | Kampung Rambutan - Bidara Cina           | 0,00502 | 0,391| 24,95 |  122  |
+|  8 | Kampung Rambutan - Bidara Cina          | Stasiun Tebet - BNN                     | 0,00502 | 0,320| 24,95 |  122  |
+|  9 | Pulo Gadung 2 - Dukuh Atas 2            | Pulo Gadung 2 - Tosari                  | 0,00440 | 0,338| 24,71 |  107  |
+| 10 | Pulo Gadung 2 - Tosari                  | Pulo Gadung 2 - Dukuh Atas 2            | 0,00440 | 0,322| 24,71 |  107  |
+| 11 | Pulo Gadung 2 - Kuningan                | Pulo Gadung 2 - Dukuh Atas 2            | 0,00395 | 0,291| 22,31 |   96  |
+| 12 | Pulo Gadung 2 - Dukuh Atas 2            | Pulo Gadung 2 - Kuningan                | 0,00395 | 0,303| 22,31 |   96  |
+| 13 | Ciledug - Tendean                       | Puri Beta - Dukuh Atas                  | 0,00543 | 0,310| 20,25 |  132  |
+| 14 | Puri Beta - Dukuh Atas                  | Ciledug - Tendean                       | 0,00543 | 0,355| 20,25 |  132  |
+| 15 | Ciledug - Tendean                       | Puri Beta - Pancoran Barat              | 0,00473 | 0,270| 19,59 |  115  |
+| 16 | Puri Beta - Pancoran Barat              | Ciledug - Tendean                       | 0,00473 | 0,343| 19,59 |  115  |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+
+Interpretasi:
+• Rule #1-2 (Lift 81,75 — TERTINGGI di cluster ini!):
+  Pulo Gebang-Rorotan ↔ Rusun Marunda — 70,6% penumpang dari Pulo Gebang-
+  Rorotan menuju Rusun Marunda. Ini rute penghuni rusun Jakarta Utara.
+• Rule #3-4 (Lift 58,73): BSD Serpong ↔ Bintaro-Fatmawati — rute commuter
+  pagi dini dari BSD/Bintaro (Tangerang Selatan) menuju Jakarta Selatan.
+• Rule #5-6 (Lift 27,96): Pondok Kelapa ↔ Kalimalang — koneksi Jakarta Timur.
+• Rule #7-8 (Lift 24,95): Tebet ↔ Kampung Rambutan — Jakarta Selatan-Timur.
+• Rule #9-12: Hub Pulo Gadung 2 — muncul berulang (Dukuh Atas, Tosari,
+  Kuningan), menunjukkan hub transit penting di pagi dini.
+• Rule #13-16: Ciledug-Tendean ↔ Puri Beta — rute Tangerang ke Jakarta.
+
+
+═══════════════════════════════════════════════════
+  CLUSTER 1 — COMMUTER SORE (4 Rules)
+═══════════════════════════════════════════════════
+
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+| No | Koridor Asal (LHS)                      | Koridor Tujuan (RHS)                    | Support | Conf | Lift  | Count |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+| 17 | Matraman Baru - Ancol                   | PGC 1 - Ancol                           | 0,00536 | 0,246| 38,99 |  327  |
+| 18 | PGC 1 - Ancol                           | Matraman Baru - Ancol                   | 0,00536 | 0,849| 38,99 |  327  |
+| 19 | Ciledug - Tendean                       | Puri Beta - Pancoran Barat              | 0,00397 | 0,283| 25,29 |  241  |
+| 20 | Puri Beta - Pancoran Barat              | Ciledug - Tendean                       | 0,00397 | 0,354| 25,29 |  241  |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+
+Interpretasi:
+• HANYA 4 RULES — sangat sedikit dibanding cluster lain!
+  Ini karena penumpang pulang kerja memiliki VARIASI RUTE yang sangat tinggi.
+  Di sore hari, penumpang dari banyak koridor berbeda pulang ke banyak tujuan
+  berbeda, sehingga sulit menemukan pola asosiasi yang konsisten.
+• Rule #17-18 (Lift 38,99): Matraman-Ancol ↔ PGC 1-Ancol — 84,9% penumpang
+  dari PGC 1-Ancol menuju Matraman Baru-Ancol (confidence sangat tinggi!).
+• Rule #19-20 (Lift 25,29): Ciledug ↔ Puri Beta — rute pulang dari Tendean
+  menuju Ciledug (Tangerang).
+• Count yang tinggi (241-327) karena volume cluster besar.
+
+
+═══════════════════════════════════════════════════
+  CLUSTER 3 — COMMUTER PAGI (8 Rules)
+═══════════════════════════════════════════════════
+
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+| No | Koridor Asal (LHS)                      | Koridor Tujuan (RHS)                    | Support | Conf | Lift  | Count |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+| 21 | BSD Serpong - Fatmawati                  | Bintaro - Fatmawati                     | 0,00379 | 0,513| 69,33 |  161  |
+| 22 | Bintaro - Fatmawati                     | BSD Serpong - Fatmawati                  | 0,00379 | 0,513| 69,33 |  161  |
+| 23 | Pantai Maju - Kota                      | Pantai Maju - Balai Kota                | 0,00356 | 0,335| 47,39 |  151  |
+| 24 | Pantai Maju - Balai Kota                | Pantai Maju - Kota                      | 0,00356 | 0,503| 47,39 |  151  |
+| 25 | PGC 1 - Ancol                           | Matraman Baru - Ancol                   | 0,00405 | 0,528| 29,21 |  172  |
+| 26 | Matraman Baru - Ancol                   | PGC 1 - Ancol                           | 0,00405 | 0,224| 29,21 |  172  |
+| 27 | Puri Beta - Dukuh Atas                  | Ciledug - Tendean                       | 0,00386 | 0,299| 26,15 |  164  |
+| 28 | Ciledug - Tendean                       | Puri Beta - Dukuh Atas                  | 0,00386 | 0,337| 26,15 |  164  |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+
+Interpretasi:
+• Rule #21-22 (Lift 69,33): BSD Serpong ↔ Bintaro — confidence simetris
+  (51,3% di kedua arah). Rute ini populer di pagi hari untuk commuter
+  dari area BSD/Bintaro menuju Fatmawati.
+• Rule #23-24 (Lift 47,39): Pantai Maju ↔ Kota/Balai Kota — koneksi unik
+  area reklamasi/Jakarta Utara menuju Kota Tua.
+• Rule #25-26: Matraman-PGC-Ancol — juga muncul di Commuter Sore.
+• Rule #27-28: Ciledug-Tendean ↔ Puri Beta — rute Tangerang-Jakarta.
+
+
+═══════════════════════════════════════════════════
+  CLUSTER 5 — PENUMPANG KASUAL (8 Rules)
+═══════════════════════════════════════════════════
+
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+| No | Koridor Asal (LHS)                      | Koridor Tujuan (RHS)                    | Support | Conf | Lift  | Count |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+| 29 | BSD Serpong - Fatmawati                  | Bintaro - Fatmawati                     | 0,00369 | 0,428| 51,60 |   89  |
+| 30 | Bintaro - Fatmawati                     | BSD Serpong - Fatmawati                  | 0,00369 | 0,445| 51,60 |   89  |
+| 31 | Pulo Gadung 2 - Dukuh Atas 2            | Pulo Gadung 2 - Tosari                  | 0,00381 | 0,371| 28,23 |   92  |
+| 32 | Pulo Gadung 2 - Tosari                  | Pulo Gadung 2 - Dukuh Atas 2            | 0,00381 | 0,290| 28,23 |   92  |
+| 33 | Pulo Gadung 2 - Kuningan                | Pulo Gadung 2 - Tosari                  | 0,00361 | 0,321| 24,43 |   87  |
+| 34 | Pulo Gadung 2 - Tosari                  | Pulo Gadung 2 - Kuningan                | 0,00361 | 0,274| 24,43 |   87  |
+| 35 | Matraman Baru - Ancol                   | PGC 1 - Ancol                           | 0,00390 | 0,200| 24,17 |   94  |
+| 36 | PGC 1 - Ancol                           | Matraman Baru - Ancol                   | 0,00390 | 0,470| 24,17 |   94  |
++----+-----------------------------------------+-----------------------------------------+---------+------+-------+-------+
+
+Interpretasi:
+• Menariknya, penumpang kasual (weekend/insidental) JUGA punya pola rute!
+• Rule #29-30: BSD Serpong ↔ Bintaro — rute ini populer di SEMUA segmen.
+  Di akhir pekan, kemungkinan untuk rekreasi/belanja di area BSD.
+• Rule #31-34: Hub Pulo Gadung 2 juga digunakan penumpang kasual untuk
+  mengakses area pusat kota (Dukuh Atas, Tosari = SCBD area).
+• Rule #35-36: Matraman-PGC-Ancol — kemungkinan rute menuju ANCOL sebagai
+  destinasi wisata/rekreasi di akhir pekan.
+• Count yang rendah (87-94) dibanding cluster commuter (100-330).
+
+
+═══════════════════════════════════════════════════
+  CLUSTER 2 — PENUMPANG INTENSIF (20 Rules)
+═══════════════════════════════════════════════════
+
++----+--------------------------------------------+--------------------------------------------+---------+------+-------+-------+
+| No | Koridor Asal (LHS)                         | Koridor Tujuan (RHS)                       | Support | Conf | Lift  | Count |
++----+--------------------------------------------+--------------------------------------------+---------+------+-------+-------+
+| 37 | Puri Kembangan - Sentraland Cengkareng     | Rusun Flamboyan - Cengkareng               | 0,00350 | 0,471| 95,88 |   57  |
+| 38 | Rusun Flamboyan - Cengkareng               | Puri Kembangan - Sentraland Cengkareng     | 0,00350 | 0,713| 95,88 |   57  |
+| 39 | Cilincing - Rorotan                        | Semper - Rorotan                           | 0,00375 | 0,455| 76,41 |   61  |
+| 40 | Semper - Rorotan                           | Cilincing - Rorotan                        | 0,00375 | 0,629| 76,41 |   61  |
+| 41 | Rusun Penjaringan - Penjaringan            | Rusun Kapuk Muara - Penjaringan            | 0,00455 | 0,561| 63,39 |   74  |
+| 42 | Rusun Kapuk Muara - Penjaringan            | Rusun Penjaringan - Penjaringan            | 0,00455 | 0,514| 63,39 |   74  |
+| 43 | Kalideres - Gelora Bung Karno              | Kalideres - Bundaran HI via Veteran        | 0,00455 | 0,435| 31,64 |   74  |
+| 44 | Kalideres - Bundaran HI via Veteran        | Kalideres - Gelora Bung Karno              | 0,00455 | 0,330| 31,64 |   74  |
+| 45 | Pulo Gadung 2 - Dukuh Atas 2               | Pulo Gadung 2 - Tosari                     | 0,00510 | 0,449| 31,62 |   83  |
+| 46 | Pulo Gadung 2 - Tosari                     | Pulo Gadung 2 - Dukuh Atas 2               | 0,00510 | 0,359| 31,62 |   83  |
+| 47 | Tanah Abang - Keb.Lama via Pos Pengumben   | Tanah Abang - Kebayoran Lama               | 0,00528 | 0,450| 23,80 |   86  |
+| 48 | Tanah Abang - Kebayoran Lama               | Tanah Abang - Keb.Lama via Pos Pengumben   | 0,00528 | 0,279| 23,80 |   86  |
+| 49 | Matraman Baru - Ancol                      | PGC 1 - Ancol                              | 0,00381 | 0,154| 20,58 |   62  |
+| 50 | PGC 1 - Ancol                              | Matraman Baru - Ancol                      | 0,00381 | 0,508| 20,58 |   62  |
+| 51 | Kampung Rambutan - Bidara Cina             | Kmp.Rambutan - Juanda via Pasar Baru       | 0,00375 | 0,207| 14,57 |   61  |
+| 52 | Kmp.Rambutan - Juanda via Pasar Baru       | Kampung Rambutan - Bidara Cina             | 0,00375 | 0,264| 14,57 |   61  |
+| 53 | Matraman Baru - Ancol                      | PGC - Juanda                               | 0,00418 | 0,169| 13,12 |   68  |
+| 54 | PGC - Juanda                               | Matraman Baru - Ancol                      | 0,00418 | 0,324| 13,12 |   68  |
+| 55 | Matraman Baru - Ancol                      | Pulo Gebang - Matraman                     | 0,00387 | 0,157| 11,65 |   63  |
+| 56 | Pulo Gebang - Matraman                     | Matraman Baru - Ancol                      | 0,00387 | 0,288| 11,65 |   63  |
++----+--------------------------------------------+--------------------------------------------+---------+------+-------+-------+
+
+Interpretasi:
+• CLUSTER DENGAN RULES TERBANYAK (20) DAN LIFT TERTINGGI (95,88×)!
+  Penumpang intensif memiliki pola perjalanan yang sangat konsisten dan
+  mudah diprediksi.
+
+• Rule #37-38 (LIFT 95,88 — TERTINGGI DARI SEMUA 56 RULES!):
+  Puri Kembangan ↔ Rusun Flamboyan — 71,3% penumpang dari Rusun Flamboyan
+  menuju Puri Kembangan. Ini rute penghuni Rusun Flamboyan (Cengkareng)
+  yang bolak-balik setiap hari. Lift 95,88 artinya rute ini 96× LEBIH
+  SERING terjadi dibanding jika dipilih secara acak!
+
+• Rule #39-40 (Lift 76,41): Cilincing ↔ Semper-Rorotan — area industri
+  Jakarta Utara. 62,9% dari Semper menuju Cilincing.
+
+• Rule #41-42 (Lift 63,39): Rusun Penjaringan ↔ Rusun Kapuk Muara —
+  koneksi antar rusun di Penjaringan. Penghuni rusun adalah heavy users.
+
+• Rule #43-44 (Lift 31,64): Kalideres ↔ Bundaran HI / GBK — rute dari
+  Kalideres (Jakarta Barat) menuju pusat Jakarta.
+
+• Rule #47-48 (Lift 23,80): Tanah Abang ↔ Kebayoran Lama — rute teratas
+  cluster ini. Koridor yang sangat sering digunakan heavy users.
+
+• Rule #49-56: Koridor Matraman Baru muncul BERULANG dengan berbagai
+  tujuan (PGC 1-Ancol, PGC-Juanda, Pulo Gebang-Matraman), menunjukkan
+  hub kegiatan penumpang intensif.
+
+────────────────────────────────────────────────────────────────────────────────
+10.4 POLA RUTE LINTAS CLUSTER
+────────────────────────────────────────────────────────────────────────────────
+
+Beberapa rute muncul di LEBIH DARI SATU cluster, menunjukkan rute universal
+yang penting untuk semua segmen penumpang:
+
+Tabel 10.4 — Rute Universal yang Muncul di Beberapa Cluster
++--------------------------------------+------+------+------+------+------+-------+
+| Pasangan Rute                        | C4   | C1   | C3   | C5   | C2   | Total |
+|                                      |PgiDni| Sore | Pagi |Kasual|Intsf |       |
++--------------------------------------+------+------+------+------+------+-------+
+| BSD Serpong ↔ Bintaro-Fatmawati      |  ✓   |      |  ✓   |  ✓   |      | 3 cls |
+| Matraman Baru-Ancol ↔ PGC 1-Ancol   |      |  ✓   |  ✓   |  ✓   |  ✓   | 4 cls |
+| Ciledug-Tendean ↔ Puri Beta          |  ✓   |  ✓   |  ✓   |      |      | 3 cls |
+| Pulo Gadung 2 (Dukuh Atas/Tosari)    |  ✓   |      |      |  ✓   |  ✓   | 3 cls |
++--------------------------------------+------+------+------+------+------+-------+
+
+Penjelasan:
+1. MATRAMAN BARU-ANCOL ↔ PGC 1-ANCOL: Muncul di 4 DARI 5 cluster!
+   Ini adalah rute PALING UNIVERSAL di jaringan TransJakarta. Digunakan
+   pagi, sore, oleh penumpang kasual, dan penumpang intensif.
+
+2. BSD SERPONG ↔ BINTARO-FATMAWATI: Muncul di 3 cluster — penting untuk
+   commuter dan penumpang kasual. Menghubungkan Tangerang Selatan - Jakarta.
+
+3. CILEDUG-TENDEAN ↔ PURI BETA: Muncul di 3 cluster — penghubung utama
+   antara Ciledug (Tangerang) dan area Tendean (Jakarta Selatan).
+
+4. HUB PULO GADUNG 2: Muncul di 3 cluster — area transit strategis
+   di pusat Jakarta (Dukuh Atas, Tosari, Kuningan).
+
+
+================================================================================
+BAB 11. KESIMPULAN
+================================================================================
+
+A. KESIMPULAN SEGMENTASI (GMM)
+─────────────────────────────
+
+1. Penumpang TransJakarta BERHASIL disegmentasi menjadi 5 kelompok yang
+   jelas dan bermakna menggunakan GMM (K=5, model VII).
+
+2. Tiga kelompok COMMUTER mendominasi (78,28% dari total):
+   - Commuter Sore     (36,83%): Pekerja pulang kantor sore hari
+   - Commuter Pagi Dini (27,87%): Pekerja berangkat pagi-pagi, rute pendek
+   - Commuter Pagi     (13,58%): Pekerja jam sibuk pagi, rute panjang
+
+3. Dua kelompok NON-COMMUTER/KHUSUS (21,71%):
+   - Penumpang Kasual   (14,28%): Pengguna weekend, jarang naik bus
+   - Penumpang Intensif  (7,43%): Heavy user, naik tiap hari, banyak trip
+
+4. Pemilihan K=5 didukung oleh:
+   - Cluster balance terbaik (0,6007)
+   - Elbow method pada kurva BIC
+   - Interpretasi bisnis yang jelas untuk setiap cluster
+
+5. Pemilihan GMM (bukan K-Means) didukung oleh:
+   - Uji normalitas KS: Semua 4 fitur TIDAK normal (p < 2,2e-16)
+   - GMM memberikan soft clustering (probabilitas per cluster)
+   - GMM lebih fleksibel untuk cluster berbagai bentuk dan ukuran
+
+B. KESIMPULAN ARM (ASSOCIATION RULE MINING)
+───────────────────────────────────────────
+
+1. Ditemukan 56 aturan asosiasi bermakna (filtering leverage ≥ P85).
+
+2. Cluster Penumpang Intensif (C2) menghasilkan:
+   - Rules TERBANYAK (20 dari 56)
+   - Lift TERTINGGI (95,88× untuk Puri Kembangan ↔ Rusun Flamboyan)
+   → Pola perjalanan sangat konsisten dan predictable.
+
+3. Cluster Commuter Sore (C1, terbesar) menghasilkan rules PALING SEDIKIT (4)
+   → Variasi rute pulang sangat tinggi, sulit menemukan pola dominan.
+
+4. Rute-rute UNIVERSAL yang muncul lintas cluster:
+   - Matraman Baru-Ancol ↔ PGC 1-Ancol (4 cluster)
+   - BSD Serpong ↔ Bintaro-Fatmawati (3 cluster)
+   - Ciledug-Tendean ↔ Puri Beta (3 cluster)
+   - Hub Pulo Gadung 2 (3 cluster)
+
+5. Area RUSUN merupakan sumber utama penumpang intensif:
+   Rusun Flamboyan, Rusun Penjaringan, Rusun Kapuk Muara, Rusun Marunda
+   menghasilkan aturan asosiasi dengan lift SANGAT TINGGI (63-96×).
+
+C. TEMUAN EDA UTAMA
+───────────────────
+
+1. Distribusi perjalanan BIMODAL: puncak pagi (06:00) dan sore (17:00)
+2. 85,64% penumpang adalah commuter; 85,41% transaksi di hari kerja
+3. Koridor terpopuler: Matraman Baru-Ancol (1.883 trip)
+4. Pasangan O-D terkuat: Rusun Kapuk Muara → Penjaringan (460 trip)
+5. Rata-rata durasi perjalanan: 71 menit (50-95 menit IQR)
+6. Hari Sabtu paling sepi (8.596 trip), Minggu lebih ramai (15.928 trip)
+
+
+================================================================================
+BAB 12. REKOMENDASI
+================================================================================
+
+Berdasarkan seluruh temuan penelitian, berikut rekomendasi operasional
+untuk pengelola TransJakarta:
+
+1. OPTIMALISASI ARMADA PAGI (Cluster 3 & 4 — 41,45% penumpang)
+   ─────────────────────────────────────────────────────────────
+   - Jam 05:00-07:00 → Commuter Pagi Dini (28%): prioritaskan rute PENDEK
+     seperti Pulo Gebang-Rorotan, Ciledug-Tendean, Pondok Kelapa-BKN.
+   - Jam 07:00-09:00 → Commuter Pagi (14%): prioritaskan rute PANJANG
+     seperti BSD Serpong-Fatmawati, Matraman Baru-Ancol, PGC 1-Ancol.
+   - Total ~70.000 penumpang di pagi hari membutuhkan armada yang memadai.
+
+2. OPTIMALISASI ARMADA SORE (Cluster 1 — 36,83% penumpang)
+   ─────────────────────────────────────────────────────────
+   - Cluster terbesar (37%) dengan VARIASI RUTE TINGGI (hanya 4 rules).
+   - Tambahkan armada MERATA di jam 17:00-19:00, bukan hanya koridor tertentu.
+   - Fokus khusus: Matraman Baru-Ancol, PGC 1-Ancol, Ciledug-Tendean.
+   - Pertimbangkan layanan ekspres sore hari di koridor padat.
+
+3. PROGRAM LOYALITAS HEAVY USER (Cluster 2 — 7,43% penumpang)
+   ──────────────────────────────────────────────────────────
+   - 12.489 heavy users dengan rata-rata 4,65 trip/hari dan 25 hari/bulan.
+   - Mereka adalah pengguna PALING LOYAL — berikan rewards/diskon.
+   - Koridor utama: Tanah Abang-Kebayoran Lama, Puri Kembangan-Cengkareng,
+     Rusun Penjaringan-Penjaringan, Kalideres-Bundaran HI.
+   - Pastikan armada selalu tersedia di koridor-koridor ini.
+
+4. STRATEGI WEEKEND / PENUMPANG KASUAL (Cluster 5 — 14,28%)
+   ──────────────────────────────────────────────────────────
+   - 59,62% perjalanan kasual terjadi di akhir pekan.
+   - Tawarkan promo weekend, paket wisata kota, atau tarif khusus.
+   - Koridor menuju destinasi wisata (Ancol, SCBD, Kota Tua) dapat
+     dipromosikan khusus di Sabtu-Minggu.
+   - Pertimbangkan rute wisata khusus weekend.
+
+5. PENINGKATAN HUB TRANSIT STRATEGIS
+   ──────────────────────────────────
+   - Pulo Gadung 2 (Dukuh Atas, Tosari, Kuningan) → muncul di 3 cluster
+     Tingkatkan fasilitas transit dan konektivitas di area ini.
+   - Matraman Baru-Ancol → muncul di 4 dari 5 cluster
+     Koridor paling universal, pastikan armada SELALU memadai.
+   - St. MRT Fatmawati → top 10 halte tap-out
+     Perkuat integrasi jadwal TransJakarta-MRT.
+
+6. LAYANAN KHUSUS PENGHUNI RUSUN
+   ─────────────────────────────
+   - Rusun Flamboyan, Penjaringan, Kapuk Muara, Marunda menghasilkan
+     penumpang intensif dengan pola sangat konsisten (lift 63-96×).
+   - Pertimbangkan layanan shuttle khusus atau jadwal yang disesuaikan
+     dengan kebutuhan penghuni rusun.
+   - Mereka adalah basis penumpang tetap yang sangat berharga.
+
+7. PENAMBAHAN FREKUENSI HARI JUMAT
+   ────────────────────────────────
+   - Jumat mengalami penurunan 21% dibanding hari kerja lain (23.562 vs ~30.000).
+   - Selidiki apakah penurunan karena kurangnya armada atau memang penurunan
+     demand alami. Jika demand tetap ada, tambahkan frekuensi.
+
+8. INTEGRASI ANTARMODA
+   ───────────────────
+   - St. MRT Fatmawati (593 tap-out) dan BNN LRT (680 tap-in) menunjukkan
+     pola transit antarmoda yang kuat.
+   - Selaraskan jadwal TransJakarta dengan MRT dan LRT di titik-titik transit.
+   - Sediakan informasi real-time koneksi antarmoda di halte transit.
+
+
+================================================================================
+                          --- AKHIR DOKUMEN ---
+================================================================================
+
+Dokumen ini disusun berdasarkan analisis data TransJakarta April 2023
+menggunakan R (mclust, arules) untuk pemodelan dan React/Vite untuk
+visualisasi interaktif.
+
+Total data     : 168.132 transaksi dari 8.592 penumpang unik
+Rentang waktu  : 1-30 April 2023 (31 hari)
+Metode utama   : Gaussian Mixture Model (K=5, VII) + FP-Growth ARM
+Hasil utama    : 5 segmen penumpang + 56 aturan asosiasi rute
+Jumlah koridor : 222 koridor, 216 nama unik
+Jumlah halte   : 5.155 halte tap-in, 4.466 halte tap-out
