@@ -47,17 +47,22 @@ cluster_colors <- c(
 cat("1. BIC Elbow Plot...\n")
 
 bic_df <- read_csv(file.path(hasil_dir, "04_bic_best_per_k.csv"), show_col_types = FALSE)
+selection_path <- file.path(hasil_dir, "04_model_selection.csv")
+selected_k <- 5
+if (file.exists(selection_path)) {
+    selected_k <- read_csv(selection_path, show_col_types = FALSE)$selected_k[[1]]
+}
 
 p1 <- ggplot(bic_df, aes(x = K, y = BIC)) +
     geom_line(color = "#2C3E50", linewidth = 1) +
     geom_point(size = 3, color = "#2C3E50") +
     geom_point(
-        data = bic_df %>% filter(K == 5),
+        data = bic_df %>% filter(K == selected_k),
         aes(x = K, y = BIC), color = "red", size = 5, shape = 18
     ) +
     geom_text(
-        data = bic_df %>% filter(K == 5),
-        aes(label = sprintf("K=5\nBIC=%.0f", BIC)),
+        data = bic_df %>% filter(K == selected_k),
+        aes(label = sprintf("K=%d\nBIC=%.0f", K, BIC)),
         vjust = -1.5, color = "red", fontface = "bold", size = 3.5
     ) +
     labs(
@@ -79,13 +84,13 @@ bic_delta <- bic_df %>% filter(!is.na(BIC_delta))
 
 p2 <- ggplot(bic_delta, aes(x = K, y = BIC_delta)) +
     geom_col(
-        fill = ifelse(bic_delta$K == 5, "#E74C3C", "#3498DB"),
+        fill = ifelse(bic_delta$K == selected_k, "#E74C3C", "#3498DB"),
         width = 0.7
     ) +
     geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
     labs(
         title = "Perubahan BIC (Delta BIC) antar K",
-        subtitle = "Nilai positif besar = peningkatan signifikan | K=5 ditandai merah",
+        subtitle = paste0("Nilai positif besar = peningkatan signifikan | K=", selected_k, " ditandai merah"),
         x = "Jumlah Cluster (K)", y = "Delta BIC"
     ) +
     scale_x_continuous(breaks = 2:12) +
@@ -204,10 +209,10 @@ eval_plot_data <- eval_df %>%
 p6 <- ggplot(eval_plot_data, aes(x = K)) +
     geom_line(aes(y = BIC_norm_scaled, color = "BIC (normalized)"), linewidth = 1.2) +
     geom_point(aes(y = BIC_norm_scaled, color = "BIC (normalized)"), size = 3) +
-    geom_vline(xintercept = 5, linetype = "dashed", color = "red", linewidth = 0.8) +
+    geom_vline(xintercept = selected_k, linetype = "dashed", color = "red", linewidth = 0.8) +
     annotate("text",
-        x = 5.2, y = max(eval_plot_data$BIC_norm_scaled) * 0.95,
-        label = "K=5 (optimal)", color = "red", fontface = "bold", hjust = 0
+        x = selected_k + 0.2, y = max(eval_plot_data$BIC_norm_scaled) * 0.95,
+        label = paste0("K=", selected_k, " (selected)"), color = "red", fontface = "bold", hjust = 0
     ) +
     labs(
         title = "Model Selection: BIC Comparison for K=4,5,6",

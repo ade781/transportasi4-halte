@@ -1,8 +1,8 @@
 # ==============================================================================
-# STEP 5: FITTING GMM FINAL (K=5, AUTO MODEL SELECTION)
+# STEP 5: FITTING GMM FINAL (BERDASARKAN HASIL STEP 4)
 # ==============================================================================
-# Deskripsi : Fit GMM final dengan K=5 komponen, model selection otomatis
-#             menggunakan Mclust dengan BIC. Algoritma EM untuk clustering.
+# Deskripsi : Fit GMM final menggunakan K/model dari hasil seleksi BIC step 4.
+#             Jika file seleksi belum ada, fallback ke K=5.
 # Input     : hasil/02_feature_matrix.csv
 # Output    : hasil/05_cluster_assignments.csv, hasil/05_cluster_probabilities.csv,
 #             hasil/05_gmm_parameters.csv
@@ -19,7 +19,7 @@ hasil_dir <- file.path(base_dir, "hasil")
 visualisasi_dir <- file.path(base_dir, "visualisasi")
 
 cat("=", strrep("=", 59), "\n")
-cat("STEP 5: FITTING GMM FINAL (K=5, AUTO MODEL SELECTION)\n")
+cat("STEP 5: FITTING GMM FINAL (BERDASARKAN STEP 4)\n")
 cat("=", strrep("=", 59), "\n\n")
 
 # -- Load feature matrix --
@@ -33,21 +33,41 @@ features <- fm %>% select(
 X <- as.matrix(features)
 
 # ==============================================================================
-# 5a. Fit GMM dengan K=5, model VVV
+# 5a. Baca hasil seleksi step 4
 # ==============================================================================
-cat("Fitting GMM: K=5, model=VVV...\n")
+selection_file <- file.path(hasil_dir, "04_model_selection.csv")
+
+if (file.exists(selection_file)) {
+    sel <- read_csv(selection_file, show_col_types = FALSE)
+    selected_k <- as.integer(sel$selected_k[[1]])
+    selected_model <- sel$selected_model[[1]]
+    cat("Hasil seleksi dimuat dari step 4:\n")
+    cat("  selected_k    :", selected_k, "\n")
+    cat("  selected_model:", selected_model, "\n\n")
+} else {
+    selected_k <- 5L
+    selected_model <- NA_character_
+    cat("File 04_model_selection.csv tidak ditemukan.\n")
+    cat("Fallback ke default: K=5, model auto-selection.\n\n")
+}
+
+cat("Fitting GMM final...\n")
 cat("  Algoritma: Expectation-Maximization (EM)\n")
 cat("  Inisialisasi: hierarchical agglomerative clustering (default mclust)\n\n")
 
-# ==============================================================================
-# 5a. Fit GMM dengan K=5, model selection otomatis
-# ==============================================================================
-cat("Fitting GMM: K=5 dengan model selection otomatis...\n")
-cat("  Algoritma: Expectation-Maximization (EM)\n")
-cat("  Model selection: Mclust auto-select dengan BIC\n\n")
-
 set.seed(12345)
-gmm_fit <- Mclust(X, G = 5)
+if (!is.na(selected_model) && nzchar(selected_model)) {
+    gmm_fit <- Mclust(X, G = selected_k, modelNames = selected_model)
+} else {
+    gmm_fit <- Mclust(X, G = selected_k)
+}
+
+# Fallback jika model yang dipilih dari step 4 tidak konvergen pada data saat ini
+if (is.null(gmm_fit$modelName) || is.null(gmm_fit$loglik) || !is.numeric(gmm_fit$loglik)) {
+    cat("Model terpilih tidak konvergen. Fallback ke auto model selection untuk K yang sama...\n")
+    set.seed(12345)
+    gmm_fit <- Mclust(X, G = selected_k)
+}
 
 cat("Model fitting selesai.\n")
 cat("  Selected model:", gmm_fit$modelName, "\n")
@@ -70,14 +90,14 @@ cat(sprintf("  Total    : %6d\n\n", sum(cluster_dist)))
 # 5c. Parameter GMM (mean, mixing proportion)
 # ==============================================================================
 cat("Mixing proportions (pi_k):\n")
-for (k in 1:5) {
+for (k in seq_len(gmm_fit$G)) {
     cat(sprintf("  Cluster %d: %.4f\n", k, gmm_fit$parameters$pro[k]))
 }
 
 cat("\nCluster means:\n")
 means_df <- as.data.frame(t(gmm_fit$parameters$mean))
 colnames(means_df) <- colnames(X)
-means_df$cluster <- 1:5
+means_df$cluster <- seq_len(gmm_fit$G)
 print(means_df)
 
 # ==============================================================================
@@ -93,14 +113,14 @@ assignments <- cbind(assignments, as.data.frame(X))
 # 5e. Simpan probabilitas posterior (dalam persen, 2 desimal)
 # ==============================================================================
 probs <- as.data.frame(round(gmm_fit$z * 100, 2))
-colnames(probs) <- paste0("prob_cl", 1:5)
+colnames(probs) <- paste0("prob_cl", seq_len(ncol(probs)))
 probs$cluster <- gmm_fit$classification
 
 # ==============================================================================
 # 5f. Parameter GMM untuk laporan
 # ==============================================================================
 params <- data.frame(
-    cluster = 1:5,
+    cluster = seq_len(gmm_fit$G),
     proportion = gmm_fit$parameters$pro,
     stringsAsFactors = FALSE
 )
